@@ -1,0 +1,155 @@
+name: Build Android APK (with AC3 Encoder)
+
+on:
+  workflow_dispatch:
+    inputs:
+      all_abis:
+        description: 'Build both armeabi-v7a and arm64-v8a (default: armeabi-v7a only)'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    name: Build Split APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      # 1. Checkout repository
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. Setup Flutter (with SDK + pub cache)
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.2'
+          cache: true
+
+      # 3. Cache Gradle + FFmpeg AC3 prebuilts
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Cache minimal FFmpeg (AC3 Encoder)
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/cpp/ac3enc/prebuilt
+          key: ${{ runner.os }}-ffmpeg-ac3-${{ inputs.all_abis && 'all' || 'armeabi-v7a' }}-${{ hashFiles('tool/build_ffmpeg_ac3.sh') }}
+
+      # 4. Fetch Flutter dependencies
+      - name: Fetch dependencies
+        run: flutter pub get
+
+      # 5. Run Dart & native unit tests
+      - name: Run unit tests
+        run: flutter test test/audio_transcode_test.dart test/app_icon_default_test.dart
+
+      # 6. Restore persistent CI signing keystore (when repo secrets exist)
+      # Ensures every CI APK shares the same signing certificate so
+      # `adb install -r` upgrades preserve app settings and permissions.
+      - name: Configure persistent CI signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Configured persistent release signing keystore (alias=$KEY_ALIAS)."
+          else
+            echo "No UPLOAD_KEYSTORE_* secrets found; falling back to runner debug keystore."
+          fi
+
+      # 7. Install Android NDK (only if not already present)
+      - name: Install Android NDK
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/27.0.12077973" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" >/dev/null
+          else
+            echo "NDK 27.0.12077973 already present."
+          fi
+
+      # 8. Build minimal FFmpeg with AC3 encoder (skipped on cache hit)
+      - name: Build minimal FFmpeg (AC3 Encoder)
+        env:
+          FFMPEG_ABIS: ${{ inputs.all_abis && 'arm64-v8a armeabi-v7a' || 'armeabi-v7a' }}
+        run: |
+          export NDK_DIR="$ANDROID_HOME/ndk/27.0.12077973"
+          chmod +x ./tool/build_ffmpeg_ac3.sh
+          ./tool/build_ffmpeg_ac3.sh
+
+      # 9. Build release APK (armeabi-v7a only by default for fast CI builds)
+      - name: Build split-per-ABI release APK
+        env:
+          TARGET_PLATFORMS: ${{ inputs.all_abis && 'android-arm,android-arm64' || 'android-arm' }}
+        run: |
+          built=false
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt of 3 (platforms: $TARGET_PLATFORMS)"
+
+            if flutter build apk --release --target-platform "$TARGET_PLATFORMS" --split-per-abi; then
+              echo "APK build successful!"
+              built=true
+              break
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build failed. Stopping Gradle daemon and retrying in 30 seconds..."
+              (cd android && ./gradlew --stop) || true
+              sleep 30
+            fi
+          done
+
+          if [ "$built" != "true" ]; then
+            echo "ERROR: APK build failed after 3 attempts"
+            exit 1
+          fi
+
+      # 10. Verify AC3 encoder library is packaged
+      - name: Verify libac3enc.so is packaged
+        env:
+          ALL_ABIS: ${{ inputs.all_abis }}
+        run: |
+          apks="build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk"
+          if [ "$ALL_ABIS" = "true" ]; then
+            apks="$apks build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          fi
+          for apk in $apks; do
+            echo "Checking $apk"
+            if [ ! -f "$apk" ]; then
+              echo "ERROR: APK not found: $apk"
+              exit 1
+            fi
+            if ! unzip -l "$apk" | grep -q 'libac3enc.so'; then
+              echo "ERROR: libac3enc.so missing in $apk"
+              exit 1
+            fi
+            echo "SUCCESS: libac3enc.so found in $apk"
+          done
+
+      # 11. Upload APK artifacts
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: dreamplayer-apks
+          path: |
+            build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
+          retention-days: 14
