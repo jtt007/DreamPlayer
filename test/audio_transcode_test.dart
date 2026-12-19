@@ -10,7 +10,7 @@ import 'package:dream_player/widgets/ac3_volume_controls.dart';
 
 /// Issue #70: "Transcode audio to AC3 (Dolby Digital)" for HDMI receivers that
 /// only support AC3. The Android Media3 path re-encodes decoded PCM to AC3 via
-/// a minimal FFmpeg AC3-encoder JNI lib (same encoder as Kodi's AEEncoderFFmpeg)
+/// a minimal FFmpeg AC3-encoder JNI lib
 /// and writes it IEC61937-packed to an AudioTrack; AC3 bitstreams still pass
 /// through untouched. Pins the whole chain.
 void main() {
@@ -181,7 +181,7 @@ void main() {
     test('IEC packer + JNI encoder exist and CMake links the prebuilt ac3-only ffmpeg', () {
       final enc = read('android/app/src/main/kotlin/com/dreamplayer/app/Ac3Encoder.kt');
       expect(enc, contains('fun packAc3Iec61937(frame: ByteArray): ByteArray'));
-      // little-endian header (native uint16_t like Kodi): Pa=0xF872 -> [0x72, 0xF8]
+      // little-endian header (native uint16_t): Pa=0xF872 -> [0x72, 0xF8]
       expect(enc, contains('0x72.toByte()'));
       expect(enc, contains('System.loadLibrary("ac3enc")'));
       expect(enc, contains('AV_CODEC_ID_AC3'));
@@ -218,6 +218,30 @@ void main() {
       final at = yml.indexOf('build_ffmpeg_ac3.sh');
       expect(at, greaterThan(-1));
       expect(at, lessThan(yml.indexOf('flutter build apk --release')));
+    });
+
+    // 2026-12-09 regression (contributor's Amlogic/Android-11 box, worked in
+    // PR #73, broke in the v0.5.9 release): the deadlock watchdog counted
+    // EVERY failed drain as a deadlock. drainPending returns false whenever
+    // the AC3 AudioTrack's buffer is momentarily full, which is normal start-up
+    // backpressure on any box where Media3's decoder fills ahead of the
+    // bitstream - so a HEALTHY track was force-downgraded to PCM mid-playback
+    // and the AVR stopped receiving AC3. Liveness must be proven, not assumed.
+    test('the AC3 deadlock watchdog proves liveness before falling back to PCM',
+        () {
+      final sink = read('android/app/src/main/kotlin/com/dreamplayer/app/Ac3TranscodeSink.kt');
+      // The AudioTrack's playback head is the liveness signal: a track that
+      // advances it is consuming audio even while its queue is full.
+      expect(sink, contains('playbackHeadPosition'));
+      // An advancing head resets the streak instead of counting toward it.
+      final start = sink.indexOf('private fun checkAudioDeadlock');
+      expect(start, greaterThan(0));
+      final body = sink.substring(start, start + 1800);
+      expect(body, contains('failStreak = 0'));
+      // A frozen head needs BOTH a streak AND a minimum elapsed time, so a
+      // slow HAL ramp (seconds) can never look like a deadlock.
+      expect(body, contains('elapsedRealtime'));
+      expect(body, contains('frozenFor'));
     });
 
     test('settings exposes the toggle (Android only) in the Audio section', () {

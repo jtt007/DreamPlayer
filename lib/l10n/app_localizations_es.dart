@@ -1714,6 +1714,17 @@ class AppLocalizationsEs extends AppLocalizations {
   String get playerPlaybackStats => 'Estadísticas de reproducción';
 
   @override
+  String get playerStreamQuality => 'Calidad del flujo';
+
+  @override
+  String get playerStreamQualityCaption =>
+      'La transcodificación re-codifica en el servidor. Se pierden Dolby Vision y HDR.';
+
+  @override
+  String get playerStreamQualityFailed =>
+      'No se pudo cambiar la calidad del flujo.';
+
+  @override
   String get homeSmbNoShares =>
       'No se encontraron shares. Revisa la configuración de tu NAS.';
 
@@ -1810,4 +1821,103 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get playerSecondarySubtitleTop => 'Subtítulo secundario (arriba)';
+
+  @override
+  String get playerScreenshot => 'Captura de pantalla';
+
+  @override
+  String get playerScreenshotTitle => 'Captura de pantalla';
+
+  @override
+  String get playerScreenshotSave => 'Guardar en Fotos';
+
+  @override
+  String get playerScreenshotShare => 'Compartir';
+
+  @override
+  String get playerScreenshotNote =>
+      'Captura el fotograma tal como se muestra - Dolby Vision / HDR aparece con mapeo tonal, y los subtítulos o controles no están incluidos.';
+
+  @override
+  String get playerScreenshotUnavailable =>
+      'No se puede capturar esta ruta de reproduccion. Una captura necesita la superficie de video, y esta no es capturable (picture-in-picture, el ajuste de mapeo tonal SDR por hardware, o la ruta de software en iPad).';
+
+  @override
+  String get playerScreenshotFailed =>
+      'No se pudo guardar ni compartir la captura de pantalla.';
+
+  @override
+  String get fileBrowserRename => 'Cambiar nombre';
+
+  @override
+  String get fileBrowserMoveAction => 'Mover a carpeta';
+
+  @override
+  String get fileBrowserNewFolder => 'Nueva carpeta';
+
+  @override
+  String fileBrowserMoveBanner(Object count) {
+    return 'Mover $count elementos aquí';
+  }
+
+  @override
+  String get fileBrowserMoveOne => 'Mover 1 elemento aquí';
+
+  @override
+  String get fileBrowserMoveHere => 'Mover aquí';
+
+  @override
+  String get fileBrowserMoveCancel => 'Cancelar';
+
+  @override
+  String get fileBrowserRenameTitle => 'Cambiar nombre';
+
+  @override
+  String get fileBrowserRenameHint => 'Nombre nuevo';
+
+  @override
+  String get fileBrowserNewFolderTitle => 'Nueva carpeta';
+
+  @override
+  String get fileBrowserNewFolderHint => 'Nombre de la carpeta';
+
+  @override
+  String get fileBrowserNameInvalid =>
+      'Los nombres no pueden estar vacíos, contener /, ni ser solo puntos';
+
+  @override
+  String get fileBrowserManageUnsupported =>
+      'Esta acción solo funciona con archivos locales';
+
+  @override
+  String get homeBrowser => 'Navegador';
+
+  @override
+  String get homeBrowserSubtitle => 'Abre un enlace que tengas tú mismo';
+
+  @override
+  String get browserNewTab => 'Nueva pestaña';
+
+  @override
+  String get browserCloseTab => 'Cerrar pestaña';
+
+  @override
+  String get browserGoBack => 'Atrás';
+
+  @override
+  String get browserGoForward => 'Adelante';
+
+  @override
+  String get browserReload => 'Recargar';
+
+  @override
+  String get browserAddressHint => 'Introduce una dirección web';
+
+  @override
+  String get browserAddressInvalid => 'Introduce una dirección web válida';
+
+  @override
+  String browserBlocked(Object count) {
+    return '$count bloqueadas';
+  }
 }

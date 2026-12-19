@@ -1703,6 +1703,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get playerPlaybackStats => 'Playback stats';
 
   @override
+  String get playerStreamQuality => 'Stream quality';
+
+  @override
+  String get playerStreamQualityCaption =>
+      'Transcoding re-encodes on the server. Dolby Vision and HDR are lost.';
+
+  @override
+  String get playerStreamQualityFailed =>
+      'Could not switch the stream quality.';
+
+  @override
   String get homeSmbNoShares =>
       'No shares found. Check your NAS share settings.';
 
@@ -1799,4 +1810,103 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get playerSecondarySubtitleTop => 'Secondary subtitle (top)';
+
+  @override
+  String get playerScreenshot => 'Screenshot';
+
+  @override
+  String get playerScreenshotTitle => 'Screenshot';
+
+  @override
+  String get playerScreenshotSave => 'Save to Photos';
+
+  @override
+  String get playerScreenshotShare => 'Share';
+
+  @override
+  String get playerScreenshotNote =>
+      'Captures the video frame as displayed - Dolby Vision / HDR appears tone-mapped, and subtitles or controls are not included.';
+
+  @override
+  String get playerScreenshotUnavailable =>
+      'Can\'t capture this playback path. A screenshot needs the video surface, and this one is not capturable (picture-in-picture, the Hardware SDR tone-mapping setting\'s TextureView, or the software playback path on iPad).';
+
+  @override
+  String get playerScreenshotFailed =>
+      'Could not save or share the screenshot.';
+
+  @override
+  String get fileBrowserRename => 'Rename';
+
+  @override
+  String get fileBrowserMoveAction => 'Move to folder';
+
+  @override
+  String get fileBrowserNewFolder => 'New folder';
+
+  @override
+  String fileBrowserMoveBanner(Object count) {
+    return 'Move $count items here';
+  }
+
+  @override
+  String get fileBrowserMoveOne => 'Move 1 item here';
+
+  @override
+  String get fileBrowserMoveHere => 'Move here';
+
+  @override
+  String get fileBrowserMoveCancel => 'Cancel';
+
+  @override
+  String get fileBrowserRenameTitle => 'Rename';
+
+  @override
+  String get fileBrowserRenameHint => 'New name';
+
+  @override
+  String get fileBrowserNewFolderTitle => 'New folder';
+
+  @override
+  String get fileBrowserNewFolderHint => 'Folder name';
+
+  @override
+  String get fileBrowserNameInvalid =>
+      'File names can\'t be empty, contain /, or be only dots';
+
+  @override
+  String get fileBrowserManageUnsupported =>
+      'This action works on local files only';
+
+  @override
+  String get homeBrowser => 'Browser';
+
+  @override
+  String get homeBrowserSubtitle => 'Open a link you have yourself';
+
+  @override
+  String get browserNewTab => 'New tab';
+
+  @override
+  String get browserCloseTab => 'Close tab';
+
+  @override
+  String get browserGoBack => 'Back';
+
+  @override
+  String get browserGoForward => 'Forward';
+
+  @override
+  String get browserReload => 'Reload';
+
+  @override
+  String get browserAddressHint => 'Enter a web address';
+
+  @override
+  String get browserAddressInvalid => 'Enter a valid web address';
+
+  @override
+  String browserBlocked(Object count) {
+    return '$count blocked';
+  }
 }

@@ -28,7 +28,7 @@ Future<void> initTvMode() async {
 /// Whether the app is running on an Android TV / Fire TV device.
 ///
 /// Prefers the native check (Android TV ui mode, leanback/Fire TV feature
-/// flags - mirrors Just Player's `isTvBox()`), falling back to the screen
+/// flags - the standard TV-box detection), falling back to the screen
 /// width heuristic (960dp+ landscape) until [initTvMode] resolves and on
 /// non-Android platforms.
 bool isTvMode(BuildContext context) {
@@ -36,6 +36,22 @@ bool isTvMode(BuildContext context) {
   if (_nativeTv != null) return _nativeTv!;
   return _wideScreen();
 }
+
+/// Width (logical pixels) at which a window counts as WIDE.
+///
+/// 760 is the app's single wide-screen line: the home grid steps from 2 to 4
+/// columns at the same width (`LayoutStore.autoColumnsForWidth`), so one
+/// number covers both instead of two thresholds that drift apart.
+const double kWideScreenWidth = 760;
+
+/// Whether the current window is at least [kWideScreenWidth] wide.
+///
+/// Width, not device type: a phone in landscape crosses it and gets the
+/// two-pane Settings, while an iPad's Split View half falls below it and keeps
+/// the single-column accordion. Reads [MediaQuery], so rotation and a Split
+/// View resize re-evaluate on their own with no orientation listener.
+bool isWideScreen(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= kWideScreenWidth;
 
 bool _wideScreen() {
   final view = WidgetsBinding.instance.platformDispatcher.views.first;

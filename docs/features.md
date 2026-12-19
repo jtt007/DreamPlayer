@@ -22,8 +22,19 @@ The full feature list. The README carries a short summary; everything below is t
   per video, per engine (Watch from beginning returns to the default)
 - Optional **Media3 audio passthrough** over HDMI for Dolby Atmos / DTS:X on compatible soundbars
 - **Spatial audio** (Android 13+) - the same phone Spatial-audio setting drives both Media3 and MPV; the teal chip shows when the system Spatializer can virtualize the current multichannel PCM output on wired, USB, and Bluetooth routes
-- **Bass Boost** - Off/Low/Medium/High session-level DSP that restores the low-end HRTF virtualization thins out (appears while Spatial audio is engaged)
-- **Volume Boost + Night Mode** - swipe the volume past 100% for up to 2× (200%) of make-up gain, applied to the decoded audio itself with a peak limiter, so it lifts the whole mix instead of crushing the centre channel (Android). Night Mode adds a further +4 dB. A warning appears the moment you cross 100%
+- **Bass Boost (Android only)** - Off/Low/Medium/High session-level DSP that restores the low-end HRTF virtualization thins out (appears while Spatial audio is engaged)
+- **Volume Boost (Android) + Night Mode (both platforms)** - on Android, swipe the volume past 100% for up to 2× (200%) of make-up gain, applied to the decoded audio itself with a peak limiter, so it lifts the whole mix instead of crushing the centre channel; a warning appears the moment you cross 100%. Night Mode adds a further +4 dB on Android; on iOS it is dynamic-range compression behind the premium unlock
+
+## Music & audio files
+- Music files - `.m4a`, `.flac`, `.wav`, `.mp3`, `.aac`, `.ogg`, `.oga`, `.opus`, `.wma`, `.aiff`/`.aif`, `.mka`, `.ape`, `.alac`, `.caf` - are listed as playable in **every** browser (internal storage, SMB, WebDAV, FTP/SFTP, DLNA/UPnP, Jellyfin, library, search, Continue Watching), in "Open with", and on the WiFi transfer page. Tapping a song opens the player directly - no metadata page
+- **Vinyl-disc audio screen** - the embedded cover art spins on a disc (or a plain cover-art card; the choice is remembered), with the song's own title/artist/album read from the file itself on **every source**: local files, SMB (through the loopback proxy), WebDAV/Jellyfin/DLNA and other http(s) streams (probed with the saved auth headers), and FTP/self-signed servers via a sparse head+tail download (MP4/M4A tags sit at the end of non-fast-start files). TMDB matching deliberately stays video-only - music metadata always comes from the file
+- **Quality pill + audio info sheet** - a single pill above the seekbar shows the quality (`HI-RES LOSSLESS` / `LOSSLESS` / codec, e.g. `AAC`); the ⓘ sheet lists an Audio Properties block: title, artist, album, format/codec, sample rate (`44.1 kHz`), bit depth, bitrate, channels, quality, file location, engine
+- **Synced lyrics** - embedded LRC lyrics (FLAC/ID3/MP4/WAV) render under the title and follow the playhead; a top-bar button opens a full lyrics view with word-by-word highlighting and tap-a-line-to-seek; files without embedded lyrics fall back to a keyless LRCLIB lookup (cached per track)
+- **Transport row** - shuffle, previous, play/pause, next, repeat under the seekbar; previous/next walk the folder's songs and wrap around
+- **Dolby Atmos in `.m4a`** (E-AC3-JOC) bitstreams untouched over HDMI on Android TV when Audio passthrough is on
+- Audio plays on MPV on Android and on AetherEngine on iOS; PiP stays video-only
+
+Full detail, with the hi-res rule and the audio info-sheet rows: [Music playback](music.html).
 - **Downmix to stereo** (Settings → Audio) - folds 5.1/7.1 tracks into 2.0 with the centre channel kept at −3 dB and LFE dropped, so dialogue stays loud on stereo headphones and speakers. Android Media3 via a PCM processor in the audio sink (HDMI bitstream passthrough untouched), MPV via `audio-channels=stereo`, iOS via the stereo audio-session lever. Applies on the next playback; free on both platforms
 
 ## Subtitles
@@ -59,11 +70,12 @@ The full feature list. The README carries a short summary; everything below is t
 ## Network Playback
 - **SMB / NAS** - in-app SMB browser on **both** iOS and Android: add a server, browse its shares, pin a folder to Home, and play. A subnet sweep finds servers on the LAN and reports each one's SMB version; saved servers show a green/red reachability dot. Playback reads go straight to the share over **libsmb2**, with parallel read-ahead, on both engines - resume plus the saved audio track both survive reopening. CX Explorer "Open with" handoff also works
 - **WebDAV** - browse and stream from WebDAV servers on both platforms
-- **Jellyfin / Emby** - browse libraries, direct-play with auto-discovery
+- **Jellyfin / Emby** - browse libraries, direct-play with auto-discovery, plus a **stream quality picker**: long-press Play/Resume (or the player's ⋮ sheet mid-playback) to ask the server for Original / 1080p / 720p / 480p. Switching lands at the current position on both engines; tiers are session-only, never automatic, and they re-encode on the server so Dolby Vision and HDR are traded for a stream that always plays
 - **FTP / SFTP** - browse and stream from FTP servers and SSH/SFTP file hosts
 - **DLNA / UPnP** - discover and play from media servers on your LAN
 - **Files app "Open with"** on iPad with bookmarked folders
 - Encrypted credentials (Android Keystore / iOS Keychain)
+- **Play URL** - home **+** → Play URL, then paste any http(s) link. Direct file links, signed CDN links (S3/R2/Cloudflare), webserver paths and slow-LAN streams all work; the same link resumes where you left off. HTTPS certificates are verified against a bundled CA store on both engines
 
 ## WiFi file transfer
 A tiny HTTP server built into the app, started from the home **+** → *WiFi file transfer*. It works **both directions over the LAN**, no cable, no account:
@@ -86,6 +98,7 @@ A tiny HTTP server built into the app, started from the home **+** → *WiFi fil
 - **SIMKL watched sync** - free unlimited watch-history sync (`simkl.com`); auto-pushes finished videos and syncs watched state across devices
 - **File browser** - browse device storage and play any video without importing. USB drives and SD cards appear as volumes ("USB drive (name)"), and the list re-scans whenever you return to the screen or tap **Rescan drives**
 - **Multi-select delete** - long-press files or folders to select, then ⋮ → Delete. Folders are deleted recursively, with the confirmation spelling that out
+- **Rename, move and new folder** - long-press a file, then **Rename** (names are validated and a collision is refused, so nothing is ever overwritten) or **Move to folder**, which arms the move; a banner on the folder you browse to confirms it. **New folder** in the app bar creates a directory where you are looking. Local files and bookmarked folders only - network sources are refused exactly like delete - and the watched mark, resume playhead and Continue Watching card follow the file to its new path
 
 ## Localization
 - **English, Spanish, Chinese Simplified, Russian, French** - 1100+ translated strings across all screens
@@ -103,13 +116,16 @@ A tiny HTTP server built into the app, started from the home **+** → *WiFi fil
 - **Grouped screens get the full header** - backdrop hero, overview, rating, genres, cast, trailers, then the poster cards
 - **Player top bar** shows the TMDB title (falls back to the file name)
 - **Rows fall back to the poster** when an episode has no still of its own, so a missing still never reads as a broken thumbnail
+- **Extras** - TMDB "Behind the Scenes / Featurette / Clip / Bloopers" videos, plus local files named `-deleted`, `-featurette`, `-trailer`, `-scene`, ... pulled out of the folder list, appear as a playable Extras section on the details page
+- **Hide spoilers** - Settings → Appearance → *Hide spoilers* blurs unwatched episodes' artwork and withholds their overview and stills gallery until watched (off by default)
 
 ## Player Controls
+- **Screenshot** - the player's ⋮ sheet captures the frame on screen and offers Save to Photos or Share. It is the displayed video frame (Dolby Vision / HDR appears tone-mapped; subtitles and controls are not included, which the sheet states), and the configurations with no video surface to copy (picture-in-picture, the Hardware SDR tone-mapping setting, the iPad software playback path) say so instead of failing
 - Play/pause, seek, ±10s, fullscreen, auto-hiding UI
 - **Swipe gestures** - swipe left side for brightness, right side for system volume (phones/tablets, togglable in Settings)
 - Aspect ratio picker: Fit, Crop, Stretch, 16:9, 4:3 (persists per video)
 - **Chapters** - previous/next chapter buttons beside the transport (press previous twice to walk back, not just restart the current one) and ticks on the seekbar, on both engines and on local, SMB, WebDAV, FTP, UPnP and Jellyfin sources
-- **Skip intro / recap / credits** - an on-screen "Skip …" button appears while the playhead is inside (or within 5 s of) a segment, and the ⋮ menu lists all three. Timestamps come from embedded chapter names, **TheIntroDB** (movies & mainstream TV, TMDB-keyed, keyless) and **AniSkip** (anime) - all cached locally, so they work offline and from SMB/USB. Settings → Player → *Skip intro / recap / credits*: Off / Show a skip button (default) / **Auto-skip**
+- **Skip intro / recap / credits** - an on-screen "Skip …" button appears while the playhead is inside (or within 5 s of) a segment, and the ⋮ menu lists all three. Timestamps come from embedded chapter names, **api.introdb.app** (IMDb-keyed, reads not rate-limited), **TheIntroDB** (movies & mainstream TV, TMDB-keyed, keyless) and **AniSkip** (anime). While you are online the player also prefetches the timestamps of the other episodes in the same folder, so the button works **offline for any episode you own**, not just the one that was played online - and a failed or throttled lookup is never cached as "no data". Everything is cached locally, so it also works from SMB/USB. Settings → Player → *Skip intro / recap / credits*: Off / Show a skip button (default) / **Auto-skip**
 - **AirPlay (iOS)** - the real system AirPlay picker is embedded in the player top bar; video goes out on the native AVPlayer path, while FFmpeg-backed containers (MKV/TS/AVI) can send audio only
 - **Keyboard shortcuts (non-TV)** - `K` / Space play-pause, `J` / `L` seek ∓10 s, `F` fullscreen; left/right seek while the controls are hidden
 - **Playback speed** 0.25×–2× with refresh-rate matching on Android, plus **press-and-hold for a temporary 2×** - hold the picture ~300 ms and a "2x »" badge shows at the top; release to return to your speed
@@ -237,4 +253,6 @@ will play.
 - Dolby Vision + HDR10 passthrough to the TV panel
 - Audio passthrough for Atmos/DTS:X over HDMI
 - **Settings → Player is available on the stick** - engine picker, video decoder, auto-play next, Picture-in-picture and the on-screen badges are all reachable with the remote. Only the touch-only *Swipe gestures* row is hidden on TV
+- **Settings is two-pane on TV** (Kodi-style): all categories in a left rail, the selected one's settings on the right - one D-pad press per setting instead of expand-and-scroll. Phones/tablets keep the accordion
+- **AC-3 transcode for older receivers** - Settings → Audio → *Transcode audio to AC3* re-encodes anything that is not already Dolby Digital (E-AC3, DTS/DTS-HD, TrueHD, ...) to AC-3 over HDMI, with live volume and per-channel trim controls; TrueHD/MLP tracks also decode natively in the app
 - Tested on Amazon Fire TV Stick 4K (Fire OS 7.1)

@@ -242,7 +242,7 @@ class _FolderScreenState extends State<FolderScreen> {
         _loading = false;
       });
       await _refreshWatched();
-      // Nova-style: background-resolve TMDB for all video files so metadata
+      // Background-resolve TMDB for all video files so metadata
       // is ready when the user taps a file.
       for (final entry in entries) {
         if (entry.isDirectory) continue;
@@ -1113,11 +1113,11 @@ class _FolderScreenState extends State<FolderScreen> {
           .firstWhere((s) => s.id == serverId,
               orElse: () => WebDavServer(
                   id: serverId, name: '', url: '', username: '', hasPassword: false));
-      var auth = '';
+      Map<String, String> requestHeaders = const {};
       try {
-        auth = await WebDavClient.instance.authorizationHeader(serverId);
+        requestHeaders = await WebDavClient.instance.requestHeaders(serverId);
       } on PlatformException {
-        auth = '';
+        requestHeaders = const {};
       }
       final base = server.url.replaceAll(RegExp(r'/+$'), '');
       String enc(String p) => p.split('/').map(Uri.encodeComponent).join('/');
@@ -1125,7 +1125,7 @@ class _FolderScreenState extends State<FolderScreen> {
       selfRef = '$base${enc(entry.path)}';
       baseForRelative = '$base${enc(PlaylistResolver.dirOf(entry.path))}/';
       resumeKeyPrefix = 'webdav_$serverId';
-      httpHeaders = auth.isEmpty ? const {} : {'Authorization': auth};
+      httpHeaders = requestHeaders;
       allowSelfSigned = server.allowSelfSigned;
       fetchTextAt = (ref) async => PlaylistResolver.decodeText(
           await WebDavClient.instance.fetchUrl(serverId: serverId, url: ref));
@@ -1548,7 +1548,7 @@ class _FolderScreenState extends State<FolderScreen> {
     return _regularBody(context);
   }
 
-  /// Nova-style "Seasons" poster-card grid, shown when the current folder
+  /// "Seasons" poster-card grid, shown when the current folder
   /// contains season-like subfolders and the series' TMDB metadata (with
   /// season posters) is available. Tapping a card opens that season's folder.
   /// Shared by the series and regular bodies so both render identically.
@@ -1608,7 +1608,7 @@ class _FolderScreenState extends State<FolderScreen> {
     ];
   }
 
-  /// Nova-style series folder body: series header (poster, title, rating,
+  /// Series folder body: series header (poster, title, rating,
   /// overview) at top, season-grouped episode list below.
   Widget _seriesFolderBody(BuildContext context) {
     final theme = Theme.of(context);
@@ -1618,7 +1618,7 @@ class _FolderScreenState extends State<FolderScreen> {
 
     if (_loadingSeriesMeta) {
       // TMDB metadata is still resolving - do NOT block the file list behind
-      // a spinner. Files are the first priority; the Nova-style series header
+      // a spinner. Files are the first priority; the series header
       // (poster/title/overview) arrives as soon as the fetch completes and
       // this body swaps over via setState.
       return _regularBody(context);
@@ -2632,7 +2632,7 @@ class _FolderTile extends StatelessWidget {
 
 }
 
-/// Nova-style series folder header: poster + title + year + rating + genres +
+/// Series folder header: poster + title + year + rating + genres +
 /// overview, shown at the top of the series folder view.
 class _SeriesHeader extends StatelessWidget {
   const _SeriesHeader({
@@ -2856,7 +2856,7 @@ class _FolderSeasonExpansion extends StatelessWidget {
 }
 
 
-/// Nova-style rating badge.
+/// Rating badge.
 class _RatingBadge extends StatelessWidget {
   const _RatingBadge({required this.rating});
   final double rating;

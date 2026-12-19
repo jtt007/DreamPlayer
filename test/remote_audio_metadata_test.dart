@@ -217,7 +217,7 @@ void main() {
       expect(model.contains("m['audioLyrics'] as String?"), isTrue);
       final player = File('lib/screens/player_screen.dart').readAsStringSync();
       expect(player.contains('parseLrcLines(raw)'), isTrue);
-      // Mpv-infinity in-place lyrics (2026-11-28): a top-bar lyrics button
+      // In-place lyrics (2026-11-28): a top-bar lyrics button
       // swaps the centre artwork for the synced list, which auto-centers and
       // highlights the active line as the song plays.
       expect(player.contains('if (_hasLyrics) ...['), isTrue);
@@ -261,14 +261,16 @@ void main() {
       expect(player.contains('child: Center(child: art)'), isTrue);
       expect(player.contains('final Widget art = showPlainArt'), isTrue);
       // blurred art backdrop in audio mode whether lyrics are on or off
-      expect(player.contains('if (_audioArt != null) ...['), isTrue);
+      // (dropped while the player is closing - see the exit-latch tests in
+      // test/audio_playback_ui_test.dart)
+      expect(player.contains('if (_audioArt != null && !_leaving) ...['), isTrue);
       // bigger disc shifted up in portrait + marquee title
       expect(player.contains('* 0.56'), isTrue);
       expect(player.contains('Alignment(0, -0.12)'), isTrue);
       expect(player.contains('class _MarqueeText extends StatefulWidget'), isTrue);
       expect(player.contains('_MarqueeText('), isTrue);
       expect(player.contains('ImageFilter.blur(sigmaX: 28, sigmaY: 28)'), isTrue);
-      // karaoke word-level highlight + tap-line-to-seek (Mpv-infinity)
+      // karaoke word-level highlight + tap-line-to-seek
       expect(player.contains('lrcWordIndexAt(words, widget.positionMs)'), isTrue);
       expect(player.contains('onSeekToMs: _seekToLyricLine'), isTrue);
       expect(player.contains('softWrap: true'), isTrue);

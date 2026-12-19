@@ -18,6 +18,7 @@ import '../services/continue_watching.dart';
 import '../services/app_debug_log.dart';
 import '../services/badge_prefs.dart';
 import '../services/audio_track_store.dart';
+import '../services/series_track_store.dart';
 import '../services/anime4k_shader_store.dart';
 import '../services/hdr_toys_shader_store.dart';
 import '../services/default_engine_store.dart';
@@ -64,8 +65,12 @@ import '../services/aniskip_client.dart';
 import '../services/aniskip_store.dart';
 import '../services/skip_pill_autohide_store.dart';
 import '../services/introdb_client.dart';
+import '../services/introdb_app_client.dart';
+import '../services/skip_segment_prefetch.dart';
+import '../utils/skip_segment_prefetch.dart' show episodeNumbersForPrefetch;
 import '../utils/skip_segments.dart';
 import '../utils/episode_label.dart';
+import '../utils/series_track_pref.dart';
 import '../utils/gesture_safety.dart';
 import '../utils/screen_orientation.dart';
 import '../utils/mpv_audio_select.dart';
@@ -86,6 +91,7 @@ import '../utils/codec_info.dart';
 import '../utils/vc1_codec.dart';
 import '../utils/file_info_extractor.dart';
 import '../utils/tv_helper.dart';
+import '../widgets/tv_tile.dart';
 import '../utils/thermal_policy.dart';
 import '../services/thermal_monitor.dart';
 import '../widgets/airplay_button.dart';
@@ -94,11 +100,15 @@ import '../widgets/gesture_warning_pill.dart';
 import '../widgets/stats_hud.dart';
 import '../widgets/tv_mouse_pointer.dart';
 import '../widgets/vinyl_disc.dart';
+import '../widgets/screenshot_sheet.dart';
+import '../services/screenshot_capture.dart';
 import '../widgets/ac3_volume_controls.dart';
 import '../utils/audio_format_info.dart';
 import '../services/lrclib_client.dart';
 import '../utils/lrc_lyrics.dart';
 import '../utils/media_extensions.dart';
+import '../utils/screen_flip.dart';
+import '../utils/stream_quality.dart';
 import '../utils/playback_stats.dart';
 import '../utils/remote_head_fetch.dart';
 import '../utils/audio_head_parse.dart';
@@ -243,7 +253,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// MPV video toggles from the picture panel (session-only).
   bool _mpvDeband = false;
   bool _mpvDither = false;
-  // Playback stats HUD (Infuse-style live performance overlay). Session-only:
+  // Playback stats HUD (live performance overlay). Session-only:
   // the toggle lives in the ⋮ sheet, the snapshot is re-polled every second.
   bool _statsHudVisible = false;
   PlaybackStats? _statsSnapshot;
@@ -437,6 +447,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// and consumed when the first track event arrives.
   dynamic _pendingAudioTrackRestore;
 
+  /// Series-level audio/subtitle preferences loaded at open, applied only when
+  /// no per-file pick was restored (per-series memory, quick win #22). [Async]
+  /// because the store reads SharedPreferences; consumed once per open.
+  TrackPreference? _pendingSeriesAudioPref;
+  TrackPreference? _pendingSeriesSubtitlePref;
+  bool _seriesAudioRestoreTried = false;
+  bool _seriesSubtitleRestoreTried = false;
+
+  /// Session-only screen flip (mirror the video surface - a TV mounted upside
+  /// down, a projector behind glass, a mirrored feed). Quick win #15.
+  ScreenFlip _screenFlip = ScreenFlip.off;
+
   /// One-shot latch so we pin the container-default audio track once per
   /// MPV open (tracks can re-fire after sub-add / reload).
   bool _mpvAudioDefaultApplied = false;
@@ -475,7 +497,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// Video-decode auto-fallback to the software codec: tried at most once per
   /// video. Some devices' hardware H.265/HEVC decoders advertise 10-bit
   /// Main10 capability but fail at runtime (`ERROR_CODE_DECODING_FAILED`),
-  /// while FFmpeg/software decode plays the same file fine (mpv/VLC do).
+  /// while FFmpeg/software decode plays the same file fine (mpv does).
   /// When that happens we transparently reopen in software and restore the
   /// user's decoder mode after the file closes.
   bool _swRetried = false;
@@ -516,9 +538,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _audioSeeded = false;
 
   /// True when the file's extension says VIDEO at open - a video container
-  /// always wins over transient track states during demux startup (Mpv-infinity
-  ///'s isAudioOnly rule: "a real video track or a known video container always
-  /// wins"). 2026-11-29.
+  /// always wins over transient track states during demux startup (a real
+  /// video track or a known video container always wins). 2026-11-29.
   bool _videoSeeded = false;
 
   /// A real mpv video track = a video track that is NOT album art (an m4a's
@@ -547,6 +568,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   /// Embedded cover art for the vinyl disc (audio-only playback).
   Uint8List? _audioArt;
+
+  /// True once the player is being closed (back pressed, route popping). The
+  /// audio overlay stops taking late artwork while the exit transition runs:
+  /// a cover-art fetch that lands mid-transition used to flash the blurred
+  /// album-art backdrop over the sliding route and made the exit read as
+  /// "not smooth" (user report 2026-12-10).
+  bool _leaving = false;
 
   /// One-shot format probe of an audio-only file (sample rate / bit depth /
   /// bitrate shown under the disc). Null until the probe lands.
@@ -629,9 +657,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         // the notification / lock screen even when there is no cover art.
         _pushNowPlayingMetadata();
         // No embedded lyrics: fall back to an online LRCLIB lookup keyed on
-        // the embedded tags (else the file name), cached per track - same
-        // order as Mpv-infinity's LyricsRepository (embedded first, then
-        // online), user request 2026-11-28.
+        // the embedded tags (else the file name), cached per track - embedded
+        // first, then online, user request 2026-11-28.
         if ((raw ?? '').trim().isEmpty) {
           unawaited(_maybeFetchOnlineLyrics(video, probe));
         }
@@ -754,6 +781,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   // one remote fetch in flight, at most one legacy-IntroDB fallback.
   bool _remoteSkipInFlight = false;
   bool _introDbFallbackFired = false;
+
+  /// Show+season pairs whose folder-scoped skip-segment prefetch already ran
+  /// on this player screen (issue #75), so re-opening an episode does not
+  /// re-fetch a season that is already cached.
+  final Set<String> _skipPrefetchLatch = <String>{};
 
   /// Skip intro/recap/credits mode (Settings → Player), loaded per open.
   SkipMode _skipMode = SkipMode.prompt;
@@ -952,6 +984,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     _audioSeeded = isAudioFile(seedName);
     _videoSeeded = isVideoFile(seedName);
     _hasVideoTrack = !_audioSeeded;
+    if (_audioSeeded) {
+      // Warm the embedded-art read NOW, before the engine starts. The audio
+      // extras (art / tag probe / siblings) used to start only after the mpv
+      // path had resolved external subtitles, the resume position and the
+      // saved audio track - several async hops - so on a network source the
+      // cover art landed a second or more after the disc painted, and leaving
+      // the player before it arrived flashed the blurred art during the exit
+      // transition (user report 2026-12-10). `artFor` dedupes through its
+      // in-flight map, so `_loadAudioExtras` later joins this same fetch
+      // instead of starting a second one.
+      unawaited(ThumbnailStore.artFor(widget.video));
+    }
     if (!_inTests) {
       _init();
       // Picture profiles are shared by the MPV and Media3 panels.
@@ -1213,7 +1257,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     // the metadata line under it. Best-effort: a failed probe just leaves
     // the line out.
     unawaited(ThumbnailStore.artFor(_current).then((a) {
-      if (mounted) {
+      if (mounted && !_leaving) {
         setState(() => _audioArt = a);
         // The embedded art also feeds the notification / lock screen.
         _pushNowPlayingMetadata();
@@ -1282,6 +1326,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _videoSeeded = isVideoFile(name);
     _hasVideoTrack = !_audioSeeded;
     _audioArt = null;
+    // A new file also re-arms the closing latch set by the exit path.
+    _leaving = false;
     _audioProbe = null;
     _nowPlayingPending = false;
     _lyrics = const [];
@@ -1387,6 +1433,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             _resumeKey,
             engine: (_engine == PlayEngine.mpv || _mpvActive) ? 'mpv' : 'media3',
           );
+    // Per-series fallback (quick win #22): only when no per-file pick exists,
+    // the file belongs to a series, and this is not "Watch from beginning".
+    await _loadSeriesTrackPrefs(video);
     // Sidecar discovery is best-effort and MUST NOT gate open(): a full SMB
     // listDirectory of a Movies folder can take hundreds of ms, and Media3
     // needs every millisecond for the first frame. Cap the wait at 250ms -
@@ -1488,7 +1537,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   // -------------------------------------------------------------------------
-  // Jellyfin media-server sync (Infuse-style): pull the server resume
+  // Jellyfin media-server sync: pull the server resume
   // position on open, push playback progress while playing, and mark the
   // item played on the server when it ends. All best-effort.
   // -------------------------------------------------------------------------
@@ -1605,7 +1654,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       resolved = sidecars;
     }
     if (_inTests) return resolved;
-    // Nova-parity: copy any remotely-streamed sidecar (SMB/FTP/HTTP external
+    // Copy any remotely-streamed sidecar (SMB/FTP/HTTP external
     // subs) to a local cache file so the engine reads it locally rather than
     // re-streaming the remote URL (AVP issue #1605). Best-effort: a failing
     // download (e.g. a Jellyfin server that's slow to answer a subtitle GET)
@@ -1920,6 +1969,7 @@ Future<void> _offerVc1Mpv() async {
         _pendingAudioTrackRestore =
             await AudioTrackStore.load(_resumeKey, engine: 'mpv');
       }
+      await _loadSeriesTrackPrefs(_current);
       _mpvAudioDefaultApplied = false;
       _mpvAudioPinInFlight = false;
       // This path never runs _openCurrent, so load the audio extras (cover
@@ -1927,6 +1977,7 @@ Future<void> _offerVc1Mpv() async {
       // 2026-11-29: audio moved to mpv and art/lyrics vanished because the
       // extras were only loaded in _openCurrent.
       _audioExtrasLoaded = false;
+      _leaving = false;
       if (!_hasVideoTrack) _loadAudioExtras();
       await _startMpvFallback(automatic: false);
     } catch (e) {
@@ -1936,7 +1987,63 @@ Future<void> _offerVc1Mpv() async {
     }
   }
 
-  Future<void> _startMpvFallback({bool automatic = true}) async {
+  /// Quick win #22: load the per-series audio/subtitle preferences for [video],
+  /// applied later only when no per-file pick was restored. A movie (or an
+  /// unparseable title) has no series key and keeps per-file picks only.
+  Future<void> _loadSeriesTrackPrefs(VideoItem video) async {
+    _seriesAudioRestoreTried = false;
+    _seriesSubtitleRestoreTried = false;
+    _pendingSeriesAudioPref = null;
+    _pendingSeriesSubtitlePref = null;
+    if (_pendingAudioTrackRestore != null || widget.startFromBeginning) return;
+    final seriesKey = seriesKeyFor(
+      providerKey: _tmdbMeta?.movie.providerKey,
+      seriesName: video.seriesName,
+      fileTitle: video.title,
+    );
+    if (seriesKey == null) return;
+    _pendingSeriesAudioPref = await SeriesTrackStore.loadAudio(seriesKey);
+    _pendingSeriesSubtitlePref = await SeriesTrackStore.loadSubtitle(seriesKey);
+  }
+
+  /// Remembers the per-series audio preference from a user pick (quick win #22).
+  /// A preference with no language and no codec would match the first track of
+  /// every later episode, so it is never saved.
+  void _saveSeriesAudioPref({String? language, String? codecs, String? label}) {
+    final lang = language?.trim();
+    final codec = codecs?.trim();
+    if ((lang == null || lang.isEmpty) && (codec == null || codec.isEmpty)) return;
+    final key = seriesKeyFor(
+      providerKey: _tmdbMeta?.movie.providerKey,
+      seriesName: _current.seriesName,
+      fileTitle: _current.title,
+    );
+    if (key == null) return;
+    unawaited(SeriesTrackStore.saveAudio(
+      key,
+      TrackPreference(language: lang, codecs: codec, label: label),
+    ));
+  }
+
+  /// Remembers the per-series subtitle preference from a user pick (quick win
+  /// #22). Only a language is worth matching across files - a bare label or
+  /// format would fire on the wrong track.
+  void _saveSeriesSubtitlePref({String? language}) {
+    final lang = language?.trim();
+    if (lang == null || lang.isEmpty) return;
+    final key = seriesKeyFor(
+      providerKey: _tmdbMeta?.movie.providerKey,
+      seriesName: _current.seriesName,
+      fileTitle: _current.title,
+    );
+    if (key == null) return;
+    unawaited(SeriesTrackStore.saveSubtitle(
+      key,
+      TrackPreference(language: lang),
+    ));
+  }
+
+  Future<void> _startMpvFallback({bool automatic = true }) async {
     // The fallback is Android-only - iOS uses AetherEngine and its own
     // codec/error paths. Belt-and-braces: never instantiate libmpv on iOS.
     if (_mpvActive || _inTests) return;
@@ -1952,6 +2059,7 @@ Future<void> _offerVc1Mpv() async {
       _pendingAudioTrackRestore =
           await AudioTrackStore.load(_resumeKey, engine: 'mpv');
     }
+    await _loadSeriesTrackPrefs(_current);
     // A pending track-switch restore belongs to the file we are leaving.
     _pendingTrackSwitchResume = null;
     _selectedAudioTrackBeforeSwitch = -1;
@@ -2137,7 +2245,29 @@ Future<void> _offerVc1Mpv() async {
         // (issue #44). With 'no', sub-scale is relative to video height.
         'sub-scale-with-window': 'no',
       'hwdec-codecs': 'h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1',
+      // yt-dlp must NEVER run for a direct media link. The bundled mpv loads
+      // ytdl_hook, and on 2026-12-09 an ordinary https .mkv made it fork a
+      // yt-dlp subprocess that died of an fdsan abort (and a URL is never a
+      // video-site link here - every source is already a direct file). The
+      // fork is also what carries a poisoned descriptor table into a child.
+      'ytdl': 'no',
+      'script-opts': 'ytdl_hook-enable=no',
     };
+
+    // https: mpv's bundled FFmpeg cannot read Android's per-user CA store, so
+    // a direct https open failed TLS verification ("SSL peer certificate...
+    // not OK"). mpv's own option pair - tls-verify + tls-ca-file pointed at a
+    // real PEM bundle - is the fix used here; the bundle is an asset copied
+    // next to the app's files. A missing path leaves mpv's default alone.
+    final caFile = await cacertPath();
+    if (caFile != null && caFile.isNotEmpty) {
+      try {
+        await platform.setProperty('tls-verify', 'yes');
+        await platform.setProperty('tls-ca-file', caFile);
+      } catch (err) {
+        debugPrint('mpv: tls-ca-file unavailable: $err');
+      }
+    }
 
     for (final e in props.entries) {
       try {
@@ -2422,7 +2552,7 @@ Future<void> _offerVc1Mpv() async {
     try {
       await platform.setProperty('sub-auto', 'fuzzy');
       await platform.setProperty('sub-visibility', 'yes');
-      // Secondary (dual) subtitles render at the top edge (mpv-android style).
+      // Secondary (dual) subtitles render at the top edge.
       await platform.setProperty('secondary-sub-visibility', 'yes');
       await platform.setProperty('secondary-sub-pos', '100');
       await platform.setProperty('demuxer-mkv-subtitle-preroll', 'yes');
@@ -3192,8 +3322,8 @@ Future<void> _offerVc1Mpv() async {
       // so only flip when the video track is real (not album art) and the
       // extension didn't seed audio-only (2026-11-29: switching audio to mpv
       // made m4a cover art flip the file to "video" and the vinyl/lyrics UI
-      // disappeared - Mpv-infinity's isAudioOnly excludes albumart tracks the
-      // same way).
+      // disappeared - an attached-picture track is album art, not a video
+      // track, so it is excluded the same way).
       if (!_audioSeeded && _mpvHasRealVideoTrack) _hasVideoTrack = true;
     }
     setState(() {
@@ -3509,7 +3639,7 @@ Future<void> _offerVc1Mpv() async {
   /// Maps the user's [DecoderMode] onto libmpv's `hwdec` property.
   ///
   /// Hardware-first via direct **`mediacodec`** (zero-copy into the
-  /// SurfaceView - mpv-android / REX path). `mediacodec-copy` round-trips
+  /// SurfaceView - the direct-render path). `mediacodec-copy` round-trips
   /// through CPU + vo/gpu and can leave black frames on this dual-surface
   /// Flutter window; software (`no`) is the explicit override / mid-stream
   /// codec-death retry. The ⋮ sheet lets the user force hardware or software.
@@ -3536,7 +3666,7 @@ Future<void> _offerVc1Mpv() async {
         ? 'no'
         : switch (_decoderMode) {
             // Direct mediacodec (zero-copy): decoder writes YUV straight into
-            // our SurfaceView - same path as mpv-android HWDECS / REX
+            // our SurfaceView - the same direct-render path
             // ("mediacodec,mediacodec-copy"). Preferred over -copy for a real
             // hole-punch Surface (REX: "mediacodec-copy omitted - often causes
             // Surface-related crashes"; copy round-trips through vo/gpu and
@@ -3587,6 +3717,7 @@ Future<void> _offerVc1Mpv() async {
       _pendingAudioTrackRestore =
           await AudioTrackStore.load(_resumeKey, engine: 'mpv');
     }
+    await _loadSeriesTrackPrefs(video);
     _mpvAudioDefaultApplied = false;
     _mpvAudioPinInFlight = false;
     await _mpvOpen(p, video, startMs);
@@ -3629,11 +3760,12 @@ Future<void> _offerVc1Mpv() async {
       }
       if (!mounted) return;
     }
-    // Remote http(s) sources: once the direct open has failed, the URL is
-    // served through the OkHttp-backed loopback bridge (see
-    // [_maybeMpvHttpBridgeRetry]) - the same HTTP stack Media3 uses, which is
-    // what the origin accepts. The bridge for THIS source is kept; a bridge
-    // left over from another file is torn down.
+    // Remote http(s) sources: the direct URL opens first (https now verifies,
+    // thanks to the CA bundle in _initMpvVideoOutput); when a CDN or a UA
+    // check refuses it, the URL is served through the OkHttp-backed loopback
+    // bridge (see [_maybeMpvHttpBridgeRetry]) - the same HTTP stack Media3
+    // uses, which is what the origin accepts. The bridge for THIS source is
+    // kept; a bridge left over from another file is torn down.
     var viaHttpBridge = false;
     if (_isHttpSource(src)) {
       final bridged = _mpvHttpBridgeUrl;
@@ -3976,10 +4108,10 @@ Future<void> _offerVc1Mpv() async {
   String _mpvDefaultUserAgent = mpvBrowserUserAgent;
 
   Future<void> _loadMpvDefaultUserAgent() async {
-    final ua = await webViewUserAgent();
+    final ua = await browserUserAgent();
     if (ua != null && ua.isNotEmpty) {
       _mpvDefaultUserAgent = ua;
-      debugPrint('mpv: default user-agent = WebView UA');
+      debugPrint('mpv: default user-agent = browser UA (no WebView load)');
     }
   }
 
@@ -4033,10 +4165,30 @@ Future<void> _offerVc1Mpv() async {
   /// Starts the loopback bridge for [video]'s source and re-opens through it.
   Future<void> _startMpvHttpBridge(
       VideoItem video, int pos, String originalError) async {
+    final bridged = await _ensureMpvHttpBridge(video);
+    if (!mounted) return;
+    if (bridged == null) {
+      debugPrint('mpv: the local media bridge could not be started');
+      _markMpvFailed('Fallback player error: $originalError');
+      return;
+    }
+    debugPrint('mpv: retrying through the local media bridge: $bridged');
+    await _reloadMpv(video, pos);
+  }
+
+  /// Starts (or reuses) the OkHttp-backed loopback bridge for [video] and
+  /// answers its local URL, WITHOUT reloading the file - so [_mpvOpen] can
+  /// open through it directly. Null when the bridge could not start.
+  ///
+  /// The bridge must send the SAME request the direct open would have:
+  /// source headers plus the browser defaults (browser UA + origin
+  /// Referer) - effectiveMpvHttpHeaders fills those in.
+  Future<String?> _ensureMpvHttpBridge(VideoItem video) async {
     final src = _mpvSourceFor(video);
-    // The bridge must send the SAME request the direct open would have:
-    // source headers plus the browser defaults (WebView UA + origin
-    // Referer) - effectiveMpvHttpHeaders fills those in.
+    final existing = _mpvHttpBridgeUrl;
+    if (existing != null && existing.isNotEmpty && _mpvHttpBridgeSource == src) {
+      return existing;
+    }
     final headers = effectiveMpvHttpHeaders(
       video.httpHeaders,
       src,
@@ -4047,17 +4199,12 @@ Future<void> _offerVc1Mpv() async {
       headers: headers,
       allowSelfSigned: video.allowSelfSigned,
     );
-    if (!mounted) return;
-    if (bridged == null || bridged.isEmpty) {
-      debugPrint('mpv: the local media bridge could not be started');
-      _markMpvFailed('Fallback player error: $originalError');
-      return;
-    }
+    if (!mounted) return null;
+    if (bridged == null || bridged.isEmpty) return null;
     _mpvHttpBridgeUrl = bridged;
     _mpvHttpBridgeSource = src;
     _mpvHttpProxyToken = Uri.parse(bridged).pathSegments.firstOrNull;
-    debugPrint('mpv: retrying through the local media bridge: $bridged');
-    await _reloadMpv(video, pos);
+    return bridged;
   }
 
   /// Auto-retry with software decode when mpv surfaces a mid-stream codec
@@ -4235,7 +4382,7 @@ Future<void> _offerVc1Mpv() async {
       _syncMpvTrackMeta();
       // Unknown-extension files: a real (non-album-art) video track means
       // video; otherwise, if audio tracks exist, it is audio-only
-      // (Mpv-infinity's isAudioOnly fallback, 2026-11-29).
+      // (the audio-only fallback, 2026-11-29).
       if (!_videoSeeded && !_audioSeeded) {
         final hasRealVideo = t.video.any(
             (tr) => tr.id != 'no' && tr.id != 'auto' && tr.albumart != true);
@@ -4274,6 +4421,33 @@ Future<void> _offerVc1Mpv() async {
             debugPrint('mpv: saved audio id=$restore not in track list');
             unawaited(_pinMpvDefaultAudio(player, real));
           }
+        } else if (!_seriesAudioRestoreTried) {
+          // Per-series fallback (quick win #22): no per-file pick, so try the
+          // language the user chose on an earlier episode of this show.
+          _seriesAudioRestoreTried = true;
+          final pref = _pendingSeriesAudioPref;
+          if (pref != null && !_mpvAudioDefaultApplied) {
+            final pos = matchTrackIndex(
+              [for (var i = 0; i < real.length; i++) i]
+                  .map((i) => TrackInfo(
+                        index: i,
+                        language: real[i].language,
+                        codecs: real[i].codec,
+                        label: real[i].title,
+                        isDefault: real[i].isDefault ?? false,
+                      ))
+                  .toList(),
+              pref,
+            );
+            if (pos != null) {
+              _mpvAudioDefaultApplied = true;
+              debugPrint('mpv: restoring series audio pref=${pref.language}');
+              unawaited(player.setAudioTrack(real[pos]));
+            }
+          }
+          if (!_mpvAudioDefaultApplied) {
+            unawaited(_pinMpvDefaultAudio(player, real));
+          }
         } else if (!_mpvAudioDefaultApplied) {
           unawaited(_pinMpvDefaultAudio(player, real));
         }
@@ -4283,6 +4457,33 @@ Future<void> _offerVc1Mpv() async {
       final subId = player.state.track.subtitle.id;
       _mpvSubtitleOn = subId != 'no' &&
           t.subtitle.any((s) => s.id != 'no' && s.id != 'auto');
+      // Per-series subtitle fallback (quick win #22): nothing selected yet,
+      // and the user picked a subtitle language on an earlier episode.
+      if (!_seriesSubtitleRestoreTried &&
+          (subId == 'no' || subId == 'auto') &&
+          t.subtitle.isNotEmpty) {
+        _seriesSubtitleRestoreTried = true;
+        final pref = _pendingSeriesSubtitlePref;
+        if (pref != null) {
+          final pos = matchTrackIndex(
+            [for (var i = 0; i < t.subtitle.length; i++) i]
+                .map((i) => TrackInfo(
+                      index: i,
+                      language: t.subtitle[i].language,
+                      codecs: t.subtitle[i].codec,
+                      label: t.subtitle[i].title,
+                      isDefault: t.subtitle[i].isDefault ?? false,
+                    ))
+                .toList(),
+            pref,
+          );
+          if (pos != null) {
+            debugPrint('mpv: restoring series subtitle pref=${pref.language}');
+            unawaited(player.setSubtitleTrack(t.subtitle[pos]));
+            _mpvSubtitleOn = true;
+          }
+        }
+      }
       setState(() {});
     }));
     _mpvSubs.add(player.stream.audioParams.listen((params) {
@@ -4638,7 +4839,7 @@ Future<void> _offerVc1Mpv() async {
 
   /// Applies a picker-chosen [VideoFitMode] to whichever engine is live; mpv
   /// maps box modes onto mpv `keepaspect`/`panscan` + a forced aspect box
-  /// around the SurfaceView. Matches Nova Video Player's "Format" options:
+  /// around the SurfaceView. The fit-mode options:
   /// Original, Fullscreen, Stretched, Crop, 4:3, 16:9, 1.85:1, 2.39:1.
   void _applyFitMode(VideoFitMode mode) {
     if (!mounted) return;
@@ -4758,19 +4959,19 @@ Future<void> _offerVc1Mpv() async {
 
   /// Reopen the current video at [pos], resetting the retry counter on
   /// success so a later error starts fresh.
-  Future<void> _reopenAt(Duration pos, Duration dur) async {
-    final video = _current;
-    final externalSubs = await _resolveExternalSubtitles(video);
+  Future<void> _reopenAt(Duration pos, Duration dur, {VideoItem? video}) async {
+    final target = video ?? _current;
+    final externalSubs = await _resolveExternalSubtitles(target);
     try {
       await _exo?.open(
-        video.path ?? '',
-        uri: video.uri,
-        subtitleUri: video.subtitleUri,
+        target.path ?? '',
+        uri: target.uri,
+        subtitleUri: target.subtitleUri,
         startPositionMs: pos.inMilliseconds,
-        httpHeaders: video.httpHeaders,
-        allowSelfSigned: video.allowSelfSigned,
+        httpHeaders: target.httpHeaders,
+        allowSelfSigned: target.allowSelfSigned,
         resumeKey: _resumeKey,
-        title: video.title,
+        title: target.title,
         externalSubtitles: externalSubs,
         decoderMode: _decoderMode.storageString,
         readingLanguage: await SubtitlePrefs.loadReadingLanguage(),
@@ -4887,6 +5088,85 @@ Future<void> _offerVc1Mpv() async {
     unawaited(JellyfinClient().stopActiveEncoding(url));
   }
 
+  /// The Jellyfin transcode tier the current session plays at (quick win #7),
+  /// read back from the live URI - so it stays true after an automatic
+  /// fallback or a resume, not just after an explicit pick.
+  StreamQuality get _streamQuality =>
+      streamQualityForTranscodeUri(_current.uri) ?? StreamQuality.original;
+
+  /// Switches the current Jellyfin session to [quality] (quick win #7).
+  /// The playable URI is rebuilt (tier cap, or back to direct play), any
+  /// previous server-side encode job is stopped BEFORE the new open (the
+  /// stop deletes every job of this device - after the open it would kill
+  /// the new stream), and playback reopens at the current position on
+  /// whichever engine is active.
+  Future<void> _switchStreamQuality(StreamQuality quality) async {
+    final video = _current;
+    if (video.jellyfinServerId == null) return;
+    final client = JellyfinClient();
+    final next = quality.isTranscoded
+        ? await client.transcodedVideoItem(video, quality)
+        : await client.directPlayVideoItem(video);
+    if (next == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppLocalizations.of(context).playerStreamQualityFailed)),
+      );
+      return;
+    }
+    if (!mounted) return;
+    final wasTranscoded = JellyfinClient.isTranscodeUri(video.uri);
+    if (wasTranscoded) _stopTranscodeJob();
+    final u = Uri.tryParse(next.uri ?? '');
+    setState(() {
+      _current = next;
+      _transcodeActive = next.isTranscoded;
+      _transcodeServerUrl = (u != null && next.isTranscoded)
+          ? '${u.scheme}://${u.host}:${u.port}'
+          : null;
+    });
+    if (_mpvReady) {
+      await _reloadMpv(next, _position.inMilliseconds);
+    } else {
+      await _reopenAt(_position, _duration, video: next);
+    }
+  }
+
+  /// Screenshot (quick win #16): captures the displayed frame on whichever
+  /// engine is active, caches it, then offers Save / Share. A null capture
+  /// (no video surface - PiP, the TextureView sink of Hardware SDR
+  /// tone-mapping, the iOS software playback path) opens the sheet in its
+  /// unavailable state, which says exactly that.
+  Future<void> _takeScreenshot() async {
+    if (_inPip) return;
+    final bytes = _engine == PlayEngine.mpv
+        ? await _mpvSurface?.captureFrame()
+        : await _exo?.captureFrame();
+    if (!mounted) return;
+    final file = bytes == null ? null : await ScreenshotCapture.cachePng(bytes);
+    if (!mounted) return;
+    if (bytes == null || file == null) {
+      await ScreenshotSheet.show(
+        context,
+        bytes: null,
+        onSave: () async => false,
+        onShare: () async => false,
+      );
+      return;
+    }
+    await ScreenshotSheet.show(
+      context,
+      bytes: bytes,
+      onSave: () async {
+        final ok = _engine == PlayEngine.mpv
+            ? await _mpvSurface?.saveFrame(file.path) == true
+            : await _exo?.saveFrame(file.path) == true;
+        return ok;
+      },
+      onShare: () => ScreenshotCapture.sharePng(file),
+    );
+  }
+
   /// Maps a native PlaybackException to something a user can act on.
   /// Media3 exposes these via `errorCodeName` as `ERROR_CODE_*` strings.
   /// The mapping itself lives in [friendlyPlayerError] so it can be
@@ -4945,8 +5225,8 @@ Future<void> _offerVc1Mpv() async {
         return;
       }
       // Video decoder failed (commonly: a device that advertises HEVC Main10
-      // support in its hardware decoder but then errors mid-playback). VLC
-      // and mpv use FFmpeg software decode and play these files fine, so we
+      // support in its hardware decoder but then errors mid-playback). FFmpeg
+      // software decode plays these files fine, so we
       // reopen once with software decode and let the user keep watching. If
       // software was already tried (e.g. yuv444p12le Rext 12-bit 444, which
       // no MediaCodec decoder handles), cascade to the mpv fallback.
@@ -5112,6 +5392,27 @@ Future<void> _offerVc1Mpv() async {
         _exo?.selectAudioTrack(restore);
       }
     }
+    // Per-series fallback (quick win #22): no per-file pick, but the user
+    // chose a language on an earlier episode of this show.
+    if (!_seriesAudioRestoreTried && _audioTracks.isNotEmpty) {
+      _seriesAudioRestoreTried = true;
+      final pref = _pendingSeriesAudioPref;
+      if (pref != null) {
+        final idx = matchTrackIndex(
+          _audioTracks
+              .map((t) => TrackInfo(
+                    index: t.index,
+                    language: t.language,
+                    codecs: t.codecs,
+                    label: t.label,
+                    isDefault: t.selected,
+                  ))
+              .toList(),
+          pref,
+        );
+        if (idx != null) _exo?.selectAudioTrack(idx);
+      }
+    }
     if (e.chapters.isNotEmpty) _chapters = e.chapters;
     _maybeRemoteSkipLookup();
 
@@ -5188,12 +5489,38 @@ Future<void> _offerVc1Mpv() async {
     if (wasPlaying != _playing || wasBuffering != _buffering) {
       _syncControlsForPlaybackState();
     }
-    // Nova-style: reading language auto-select (pick track matching pref when nothing selected).
+    // Per-series subtitle preference (quick win #22): wins over the reading
+    // language when the user picked a subtitle on an earlier episode.
+    if (!_seriesSubtitleRestoreTried &&
+        e.subtitleTracks.isNotEmpty &&
+        e.selectedSubtitleTrack < 0) {
+      _seriesSubtitleRestoreTried = true;
+      final pref = _pendingSeriesSubtitlePref;
+      if (pref != null) {
+        final idx = matchTrackIndex(
+          e.subtitleTracks
+              .map((t) => TrackInfo(
+                    index: t.index,
+                    language: t.language,
+                    codecs: t.codecs,
+                    label: t.label,
+                    isDefault: t.selected,
+                  ))
+              .toList(),
+          pref,
+        );
+        if (idx != null) {
+          _readingAutoSelected = true;
+          _exo?.selectSubtitleTrack(idx);
+        }
+      }
+    }
+    // Reading language auto-select (pick track matching pref when nothing selected).
     if (!_readingAutoSelected && e.subtitleTracks.isNotEmpty && e.selectedSubtitleTrack < 0) {
       _readingAutoSelected = true;
       Future.microtask(() => _maybeAutoSelectReading(e.subtitleTracks));
     }
-    // Auto-fetch online subtitles once per video when no tracks exist (Nova-style).
+    // Auto-fetch online subtitles once per video when no tracks exist.
     if (!_autoFetchFired && e.state == _nativeStateReady && _subtitleTracks.isEmpty && e.subtitleTracks.isEmpty) {
       // Fire-and-forget; handle async outside setState.
       Future.microtask(() => _maybeAutoFetchSubs());
@@ -5343,8 +5670,8 @@ Future<void> _offerVc1Mpv() async {
     return siblings[nextIdx];
   }
 
-  /// Manual previous/next TRACK (audio-only transport row, mirrors
-  /// Mpv-infinity's skip buttons). Sequential in folder order, wrapping at
+  /// Manual previous/next TRACK (the audio-only transport row's skip
+  /// buttons). Sequential in folder order, wrapping at
   /// both ends - shuffle only affects auto-advance, a manual skip is always
   /// the neighbour. Returns null when there is nothing to move to.
   Future<VideoItem?> _pickSibling(int delta) async {
@@ -5741,13 +6068,17 @@ Future<void> _offerVc1Mpv() async {
     }
   }
 
-  /// Which transport button gets focus when the controls are revealed. When
-  /// the file has chapters (the next/previous cluster is beside play/pause)
-  /// this is the 10-second-back button, so "back 10 s" is one D-pad press
-  /// away on a movie someone is skipping through an opening with; otherwise
-  /// play/pause.
-  FocusNode get _transportDefaultFocusNode =>
-      (_isTv && _chapters.length > 1) ? _seekBackFocusNode : _playPauseFocusNode;
+  /// Which transport button gets focus when the controls are revealed.
+  ///
+  /// Always the centre play/pause (user report 2026-12-10: with chapters it
+  /// landed on the previous-chapter button and without them on the 10-second
+  /// back button, and neither is where the eye goes when the controls appear).
+  /// The skip buttons remain one D-pad press away either way.
+  FocusNode get _transportDefaultFocusNode {
+    // Chapters can arrive after the controls are already visible, so keep the
+    // node the same request uses rather than re-deriving it per reveal.
+    return _playPauseFocusNode;
+  }
 
   void _restartHideTimer() {
     _hideTimer?.cancel();
@@ -6087,8 +6418,8 @@ if (mounted) setState(_applySwipeValue);
   Widget _buildGestureSafetyWarning() =>
       GestureWarningPill(message: _gestureSafetyWarning ?? '');
 
-  /// Vertical slider shown on the side opposite the gesture (mpv∞'s trick):
-  /// a left-side brightness swipe renders it on the right edge, a right-side
+  /// Vertical slider shown on the side opposite the gesture, so a left-side
+  /// brightness swipe renders it on the right edge, a right-side
   /// volume swipe on the left edge. Fully transparent - no fill, no outline -
   /// so nothing blocks the view. A semi-transparent black fill and an
   /// accent-coloured fill grow from the bottom; icon + percentage on top.
@@ -6433,6 +6764,12 @@ if (mounted) setState(_applySwipeValue);
       _selectedAudioTrackBeforeSwitch = selected;
       exo?.selectAudioTrack(choice);
       AudioTrackStore.save(_resumeKey, engine: 'media3', trackIndex: choice);
+      final pickedAudio = _audioTracks.where((t) => t.index == choice).firstOrNull;
+      _saveSeriesAudioPref(
+        language: pickedAudio?.language,
+        codecs: pickedAudio?.codecs,
+        label: pickedAudio?.label,
+      );
       // Safety net: if no tracks-changed event arrives (some containers don't
       // re-emit), restore the position anyway.
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
@@ -6535,6 +6872,7 @@ if (mounted) setState(_applySwipeValue);
       if (choice != null && choice.id != selected) {
         await player.setAudioTrack(choice);
         await AudioTrackStore.save(_resumeKey, engine: 'mpv', trackIndex: choice.id);
+        _saveSeriesAudioPref(language: choice.language, codecs: choice.codec, label: choice.title);
         // Rebuild the audio chip immediately - don't wait for the next
         // `stream.track` event (the language badge reads the selected track).
         if (mounted) setState(() {});
@@ -6767,6 +7105,7 @@ if (mounted) setState(_applySwipeValue);
             language: picked.language,
           ),
         );
+          _saveSeriesSubtitlePref(language: picked.language);
       }
       return;
     }
@@ -6785,6 +7124,7 @@ if (mounted) setState(_applySwipeValue);
     if (target >= 0 && target < tracks.length) {
       _mpvSubtitleOn = true;
       await player.setSubtitleTrack(tracks[target]);
+      _saveSeriesSubtitlePref(language: tracks[target].language);
     } else if (choice == -1) {
       _mpvSubtitleOn = false;
       await player.setSubtitleTrack(SubtitleTrack.no());
@@ -6859,7 +7199,7 @@ if (mounted) setState(_applySwipeValue);
         (label: l.playerFileSize, value: fileSize),
       // Video-only rows are omitted for audio-only files - the sheet becomes
       // an "Audio info" sheet with audio properties only (user request
-      // 2026-11-27, Mpv-infinity's AudioProperties sheet).
+      // 2026-11-27).
       if (!_isAudioOnly && _resolutionInfoLabel != null)
         (label: l.playerResolution, value: _resolutionInfoLabel!),
       // Duration, from the probe / engine (MediaInfo shows it).
@@ -6919,8 +7259,8 @@ if (mounted) setState(_applySwipeValue);
       if (_statsAudioDecoderLine != null)
         (label: 'Audio decoder', value: _statsAudioDecoderLine!),
 
-      // Audio-only files: an "Audio properties" block like Mpv-infinity's info
-      // sheet (user screenshots 2026-11-27): title/artist/album tags,
+      // Audio-only files: an "Audio properties" block (user request
+      // 2026-11-27): title/artist/album tags,
       // format/codec, sample rate, bitrate, channels, file location.
       if (_isAudioOnly) ...[
         // (Title row is the shared playerTitle row above, using the tag.)
@@ -7044,8 +7384,8 @@ if (mounted) setState(_applySwipeValue);
       context: context,
       backgroundColor: Colors.transparent,
       builder: (sheetContext) {
-        // Mpv-infinity's properties sheet (AudioPropertiesSheet.kt): a header
-        // with the small-caps title and an engine pill, then each property as
+        // A properties sheet: a header with the small-caps title and an engine
+        // pill, then each property as
         // its own rounded card in the app theme (label small-caps primary,
         // value below) - not a flat two-column list (user request 2026-11-27).
         final cs = Theme.of(sheetContext).colorScheme;
@@ -7109,7 +7449,7 @@ if (mounted) setState(_applySwipeValue);
                       itemCount: rows.length,
                       itemBuilder: (context, i) {
                         final r = rows[i];
-                        return Padding(
+                        final card = Padding(
                           padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                           child: Container(
                             width: double.infinity,
@@ -7144,6 +7484,16 @@ if (mounted) setState(_applySwipeValue);
                               ],
                             ),
                           ),
+                        );
+                        // The sheet is read-only, but a TV needs focus to
+                        // scroll it: without a focusable row the D-pad's
+                        // up/down never reach the ListView (keys fall through
+                        // to the player underneath). TvFocusWrap adds the
+                        // focus on TV only - the phone layout is unchanged.
+                        if (!isTvMode(context)) return card;
+                        return TvFocusWrap(
+                          margin: EdgeInsets.zero,
+                          child: card,
                         );
                       },
                     ),
@@ -7214,7 +7564,7 @@ if (mounted) setState(_applySwipeValue);
     const loadSentinel = -2;
     const onlineSentinel = -3;
     const downloadedBase = -10;
-    // Load persisted online downloads for this video (Nova-style top section).
+    // Load persisted online downloads for this video (top section).
     final resumeKey = _current.resumeKey ?? _current.id;
     final downloaded = await DownloadedSubtitlesStore.loadForVideo(resumeKey);
     if (!mounted) return;
@@ -7367,11 +7717,14 @@ if (mounted) setState(_applySwipeValue);
           jellyfinItemId: _current.jellyfinItemId,
           externalSubtitles: _current.externalSubtitles,
         );
+        _saveSeriesSubtitlePref(language: picked.language);
         await _reopenAt(pos, _duration);
       }
       return;
     }
     if (choice != selected) {
+      final sub = _subtitleTracks.where((t) => t.index == choice).firstOrNull;
+      _saveSeriesSubtitlePref(language: sub?.language);
       _exo?.selectSubtitleTrack(choice);
     }
   }
@@ -7481,8 +7834,8 @@ if (mounted) setState(_applySwipeValue);
       final downloaded = await DownloadedSubtitlesStore.loadForVideo(resumeKey);
       if (downloaded.isNotEmpty) return;
       if (_current.subtitleUri != null && _current.subtitleUri!.isNotEmpty) return;
-      final nova = await SubtitlePrefs.loadDownloadLanguage();
-      final lang = openSubsCodeForNovaCode(nova);
+      final downloadLang = await SubtitlePrefs.loadDownloadLanguage();
+      final lang = openSubsCodeForIso6392(downloadLang);
       final query = _current.title.trim().isEmpty ? _current.id : _current.title.trim();
       String? hash;
       if (_current.path != null && _current.path!.isNotEmpty) {
@@ -7534,7 +7887,7 @@ if (mounted) setState(_applySwipeValue);
       final pref = await SubtitlePrefs.loadReadingLanguage();
       if (pref == 'system') return;
       for (final t in tracks) {
-        if (trackMatchesNovaCode(t.language, pref) || trackMatchesNovaCode(t.label, pref)) {
+        if (trackMatchesIso6392(t.language, pref) || trackMatchesIso6392(t.label, pref)) {
           await _exo?.selectSubtitleTrack(t.index);
           break;
         }
@@ -7931,6 +8284,7 @@ if (mounted) setState(_applySwipeValue);
     const speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     const fitOrder = VideoFitMode.values;
     bool expandAspect = false;
+    bool expandFlip = false;
     bool expandSpeed = false;
     bool expandRepeat = false;
     bool expandSleep = false;
@@ -7941,6 +8295,7 @@ if (mounted) setState(_applySwipeValue);
     bool expandSubtitleDelay = false;
     bool expandDecoder = false;
     bool expandBass = false;
+    bool expandQuality = false;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1C1C1E),
@@ -7981,7 +8336,7 @@ if (mounted) setState(_applySwipeValue);
                         unawaited(MpvPipService.instance.enterPip());
                       },
                     ),
-                  // Playback stats HUD (Infuse-style live performance
+                  // Playback stats HUD (live performance
                   // overlay) - session-only toggle, polled every second.
                   _tvListTile(
                       leading: const Icon(Icons.show_chart,
@@ -8030,6 +8385,110 @@ if (mounted) setState(_applySwipeValue);
                       ),
                     ),
                   const Divider(color: Colors.white12, height: 1),
+                  // Screen flip dropdown (mirror the video surface) - quick win #15
+                  _tvListTile(
+                    leading: const Icon(Icons.flip, color: Colors.white70),
+                    title: Text('Screen flip', style: TextStyle(color: Colors.white)),
+                    subtitle: Text(_screenFlip.label, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                    trailing: Icon(expandFlip ? Icons.expand_less : Icons.expand_more, color: Colors.white54),
+                    onTap: () => setSheet(() => expandFlip = !expandFlip),
+                  ),
+                  if (expandFlip)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Column(
+                        children: [
+                          for (final flip in ScreenFlip.values)
+                            _tvListTile(
+                              leading: Icon(
+                                _screenFlip == flip ? Icons.radio_button_checked : Icons.radio_button_off,
+                                color: _screenFlip == flip ? Colors.white : Colors.white54,
+                              ),
+                              title: Text(flip.label, style: TextStyle(color: Colors.white)),
+                              onTap: () {
+                                setState(() => _screenFlip = flip);
+                                setSheet(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  const Divider(color: Colors.white12, height: 1),
+                  // Stream quality (Jellyfin transcode tiers - quick win #7).
+                  // Jellyfin video items only: the tier is a URL this app
+                  // builds, and audio streams have no video tiers.
+                  if (_current.jellyfinServerId != null &&
+                      isVideoQualityAvailable(
+                          JellyfinClient.mediaTypeForVideo(_current)))
+                    ...[
+                      _tvListTile(
+                        leading: const Icon(Icons.network_check,
+                            color: Colors.white70),
+                        title: Text('Stream quality',
+                            style: TextStyle(color: Colors.white)),
+                        subtitle: Text(_streamQuality.label,
+                            style: const TextStyle(
+                                color: Colors.white54, fontSize: 12)),
+                        trailing: Icon(
+                            expandQuality ? Icons.expand_less : Icons.expand_more,
+                            color: Colors.white54),
+                        onTap: () => setSheet(() => expandQuality = !expandQuality),
+                      ),
+                      if (expandQuality)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                                child: Text(
+                                  AppLocalizations.of(context)
+                                      .playerStreamQualityCaption,
+                                  style: const TextStyle(
+                                      color: Colors.white38, fontSize: 11),
+                                ),
+                              ),
+                              for (final q in StreamQuality.values)
+                                _tvListTile(
+                                  leading: Icon(
+                                    _streamQuality == q
+                                        ? Icons.radio_button_checked
+                                        : Icons.radio_button_off,
+                                    color: _streamQuality == q
+                                        ? Colors.white
+                                        : Colors.white54,
+                                  ),
+                                  title: Text(q.label,
+                                      style: TextStyle(color: Colors.white)),
+                                  onTap: () {
+                                    Navigator.of(sheetContext).pop();
+                                    unawaited(_switchStreamQuality(q));
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      const Divider(color: Colors.white12, height: 1),
+                    ],
+                  // Screenshot (quick win #16): captures the displayed frame.
+                  // No PiP - the pip window has no video surface to copy.
+                  if (!_inPip && ScreenshotCapture.isSupported && _hasVideoTrack && _videoW > 0)
+                    ...[
+                      _tvListTile(
+                        leading: const Icon(Icons.photo_camera_outlined,
+                            color: Colors.white70),
+                        title: Text(
+                          AppLocalizations.of(context).playerScreenshot,
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          unawaited(_takeScreenshot());
+                        },
+                      ),
+                      const Divider(color: Colors.white12, height: 1),
+                    ],
                   // Playback speed dropdown
                   _tvListTile(
                     leading: const Icon(Icons.speed, color: Colors.white70),
@@ -8963,9 +9422,19 @@ if (mounted) setState(_applySwipeValue);
       }
       _remoteSkipLookedUp = true;
       _remoteSkipInFlight = true;
-      // TheIntroDB v4 first (TMDB-keyed, covers live-action TV), AniSkip
-      // second (MAL-keyed, anime). Both cached per episode.
+      // api.introdb.app first (reads not rate-limited), TheIntroDB v4 second
+      // (TMDB-keyed, covers live-action TV), AniSkip third (MAL-keyed,
+      // anime). All three are cached per episode; the merge takes the first
+      // source that has data for each segment kind, so .org's anonymous
+      // window is only spent on kinds .app lacks (issue #75).
       unawaited(_mergeRemoteSegments([
+        IntroDbAppClient().mediaSegments(
+          tmdbTvId: tmdbId,
+          providerKey: meta.movie.providerKey,
+          kind: meta.movie.kind,
+          season: ep.season,
+          episode: ep.episode,
+        ),
         IntroDbClient().mediaSegments(
             tmdbId: tmdbId,
             season: ep.season,
@@ -8979,27 +9448,49 @@ if (mounted) setState(_applySwipeValue);
           episode: ep.episode,
           durationMs: durMs,
         ),
-      ]));
+      ]).then((answered) {
+        // A non-null answer from any source is the only honest "we are
+        // online" signal - start the season prefetch on it, so an offline
+        // play never spends a timeout per sibling on a dead network.
+        if (answered) {
+          _prefetchSeasonSkipSegments(meta: meta, tmdbId: tmdbId, ep: ep);
+        }
+      }));
     } else {
-      // Movie: TheIntroDB is TMDB-keyed and covers movies directly.
+      // Movie: api.introdb.app and TheIntroDB are both TMDB-keyed and cover
+      // movies directly; AniSkip has no movie endpoint (it is MAL-keyed).
       _remoteSkipLookedUp = true;
       _remoteSkipInFlight = true;
       unawaited(_mergeRemoteSegments([
+        IntroDbAppClient().mediaSegments(
+          tmdbTvId: tmdbId,
+          providerKey: meta.movie.providerKey,
+          kind: meta.movie.kind,
+          isMovie: true,
+        ),
         IntroDbClient().mediaSegments(tmdbId: tmdbId, durationMs: durMs),
       ]));
     }
   }
 
   /// Fetch several remote segment lists and merge them per kind - earlier
-  /// sources win (TheIntroDB first, AniSkip second). Falls back to the legacy
-  /// opt-in IntroDB define when every source comes back empty/failed.
-  Future<void> _mergeRemoteSegments(
+  /// sources win (api.introdb.app first, TheIntroDB second, AniSkip third).
+  /// Falls back to the legacy opt-in IntroDB define when every source comes
+  /// back empty/failed.
+  ///
+  /// Returns whether at least one source ANSWERED (a non-null result) - the
+  /// only honest "we are online" signal available for the season prefetch,
+  /// which must not spend timeouts on siblings when the device is offline
+  /// (issue #75).
+  Future<bool> _mergeRemoteSegments(
       List<Future<List<SkipSegment>?>> futures) async {
+    var answered = false;
     try {
       final results = await Future.wait(futures);
-      if (!mounted) return;
+      if (!mounted) return false;
       final merged = <SkipSegment>[];
       for (final r in results) {
+        if (r != null) answered = true;
         if (r == null) continue;
         for (final kind in SkipSegmentKind.values) {
           if (merged.any((s) => s.kind == kind)) continue;
@@ -9019,11 +9510,66 @@ if (mounted) setState(_applySwipeValue);
       } else {
         _introDbFallback();
       }
+      return answered;
     } catch (_) {
       if (mounted) _introDbFallback();
+      return false;
     } finally {
       _remoteSkipInFlight = false;
     }
+  }
+
+  /// Prefetch the skip segments of the rest of the folder's episodes while
+  /// online (issue #75), so an OFFLINE play of any of them still shows the
+  /// pill.
+  ///
+  /// Scope is the folder being played from - an episode the folder does not
+  /// hold cannot be played offline, so fetching its timestamps would spend
+  /// the community APIs' budgets on nothing. Latched per show+season for the
+  /// life of this player screen (a folder that later gains episodes
+  /// prefetches them on its next open), and fire-and-forget: it must never
+  /// block, slow or alter playback.
+  void _prefetchSeasonSkipSegments({
+    required TmdMeta meta,
+    required int tmdbId,
+    required ({int season, int episode}) ep,
+  }) {
+    final latch = 'skipPrefetch:$tmdbId:S${ep.season}';
+    if (!_skipPrefetchLatch.add(latch)) return;
+    AppDebugLog.mark('skip prefetch: $latch start');
+    unawaited(_orderedSiblings().then((siblings) {
+      if (siblings == null || siblings.isEmpty || !mounted) return;
+      final numbers = episodeNumbersForPrefetch(
+        siblings: siblings
+            .map((v) => (
+                  name: v.title,
+                  seasonNumber: v.seasonNumber,
+                  episodeNumber: v.episodeNumber,
+                ))
+            .toList(),
+        currentSeason: ep.season,
+        currentEpisode: ep.episode,
+        // The playing episode's own resolved season is the folder's season:
+        // an anime folder with no season tag (`[01]`) resolves through it.
+        folderSeason: ep.season,
+      );
+      if (numbers.isEmpty) {
+        AppDebugLog.mark('skip prefetch: $latch nothing to fetch');
+        return;
+      }
+      unawaited(SkipSegmentPrefetch.season(
+        tmdbTvId: tmdbId,
+        providerKey: meta.movie.providerKey,
+        title: meta.movie.title,
+        season: ep.season,
+        episodes: numbers,
+      ).then((_) {
+        if (mounted) {
+          AppDebugLog.mark(
+              'skip prefetch: $latch done (${numbers.length} episodes)');
+        }
+      }));
+    }));
   }
 
   /// Legacy opt-in IntroDB lookup (--dart-define=INTRODB_BASE_URL), used only
@@ -9096,12 +9642,14 @@ if (mounted) setState(_applySwipeValue);
   /// painted a disc for a frame. Removing the whole widget from the touch path
   /// is the only way to make it impossible rather than merely unlikely.
   Widget _chapterButton({
+    Key? key,
     required Icon icon,
     required VoidCallback onPressed,
   }) {
     final enabled = _backendReady && !_inPip;
     if (_isTv) {
       return _TvControlButton(
+        key: key,
         onPressed: enabled ? onPressed : null,
         iconSize: 40,
         icon: icon,
@@ -9110,6 +9658,7 @@ if (mounted) setState(_applySwipeValue);
       );
     }
     return GestureDetector(
+      key: key,
       behavior: HitTestBehavior.opaque,
       onTap: enabled ? onPressed : null,
       child: Padding(
@@ -9139,8 +9688,8 @@ if (mounted) setState(_applySwipeValue);
     unawaited(AudioArtStyleStore.instance.setPlainArt(_audioPlainArt));
   }
 
-  /// Mpv-infinity-style "in-place lyrics" (user request 2026-11-28): when the
-  /// playing song has synced LRC lyrics, a top-bar lyrics button swaps the
+  /// "In-place lyrics" (user request 2026-11-28): when the playing song has
+  /// synced LRC lyrics, a top-bar lyrics button swaps the
   /// centre artwork (vinyl / plain card) for a scrollable lyric list whose
   /// active line is centered and highlighted as the song plays. Session-only.
   bool _showLyrics = false;
@@ -9159,8 +9708,7 @@ if (mounted) setState(_applySwipeValue);
   }
 
   /// Tap a lyric line in the in-place lyrics view: seek to that line's
-  /// timestamp (Mpv-infinity does absolute+exact seek on line tap, user
-  /// request 2026-11-28).
+  /// timestamp (an absolute, exact seek, user request 2026-11-28).
   void _seekToLyricLine(int ms) {
     if (_touchLocked) return;
     final wasCompleted = _completed;
@@ -9238,8 +9786,8 @@ if (mounted) setState(_applySwipeValue);
     await _playSibling(next);
   }
 
-  /// The single audio codec pill (HI-RES LOSSLESS / LOSSLESS / codec name,
-  /// like Mpv-infinity's audio screen). It lives in the BOTTOM BAR just
+  /// The single audio codec pill (HI-RES LOSSLESS / LOSSLESS / codec
+  /// name). It lives in the BOTTOM BAR just
   /// above the seekbar (user request 2026-11-28: "move the audio codec pill
   /// below, just above seekbar") - compact, showing only the codec/quality
   /// word (user request 2026-11-28: "the pill should be what codec is used,
@@ -9289,11 +9837,11 @@ if (mounted) setState(_applySwipeValue);
     );
   }
 
-  /// Music transport row for audio-only playback (Mpv-infinity's audio
-  /// screen, per the user's screenshot 2026-11-27): shuffle, previous,
-  /// play/pause, next, repeat. It lives in the BOTTOM BAR under the seekbar
-  /// ([inBottomBar: true] - no pill background, big white play circle like
-  /// Mpv∞); the centre video pill is hidden while `_isAudioOnly`. TV gets
+  /// Music transport row for audio-only playback (user screenshot
+  /// 2026-11-27): shuffle, previous, play/pause, next, repeat. It lives in
+  /// the BOTTOM BAR under the seekbar ([inBottomBar: true] - no pill
+  /// background, big white play circle); the centre video pill is hidden
+  /// while `_isAudioOnly`. TV gets
   /// real focusable buttons.
   Widget _audioTransportRow({bool inBottomBar = false}) {
     final ready = _backendReady && !_inPip;
@@ -9403,7 +9951,7 @@ if (mounted) setState(_applySwipeValue);
     // FittedBox(scaleDown) so the row can never overflow a narrow portrait
     // screen (reported 2026-11-27: 14 px right overflow) - it shrinks only
     // when it actually has to. In the bottom bar there is no pill background
-    // (the bar's own gradient is the backdrop, like Mpv∞).
+    // (the bar's own gradient is the backdrop).
     return FittedBox(
       fit: BoxFit.scaleDown,
       child: inBottomBar
@@ -10111,18 +10659,30 @@ if (mounted) setState(_applySwipeValue);
                       aspectRatio: _mpvAspect!,
                       child: Transform.scale(
                         scale: _mpvZoomScale,
-                        child: MpvSurfaceView(controller: _mpvSurface!),
+                        child: Transform.scale(
+                          scaleX: flipScaleX(_screenFlip),
+                          scaleY: flipScaleY(_screenFlip),
+                          child: MpvSurfaceView(controller: _mpvSurface!),
+                        ),
                       ),
                     ),
                   )
                 : Transform.scale(
                     scale: _mpvZoomScale,
-                    child: MpvSurfaceView(controller: _mpvSurface!),
+                    child: Transform.scale(
+                      scaleX: flipScaleX(_screenFlip),
+                      scaleY: flipScaleY(_screenFlip),
+                      child: MpvSurfaceView(controller: _mpvSurface!),
+                    ),
                   ))
             : _exo != null && _error == null
-                ? ExoPlayerView(
-                    controller: _exo! as ExoPlayerController,
-                    fitMode: _fitMode,
+                ? Transform.scale(
+                    scaleX: flipScaleX(_screenFlip),
+                    scaleY: flipScaleY(_screenFlip),
+                    child: ExoPlayerView(
+                      controller: _exo! as ExoPlayerController,
+                      fitMode: _fitMode,
+                    ),
                   )
                 : Container(
                     decoration: BoxDecoration(
@@ -10218,7 +10778,7 @@ if (mounted) setState(_applySwipeValue);
         // surface with a rotating vinyl disc + the file's format metadata
         // (user request 2026-11-24). Drawn ON TOP of the platform view; the
         // view stays mounted underneath so engine lifecycle is untouched.
-        // Layout mirrors Mpv-infinity's audio screen: format BADGES at the
+        // Layout: format BADGES at the
         // TOP (under the header), disc in the center, song title/artist
         // BELOW the disc.
         if (_isAudioOnly && _error == null)
@@ -10233,8 +10793,10 @@ if (mounted) setState(_applySwipeValue);
                     // art behind everything - lyrics on OR off (user request
                     // 2026-11-29: "blur like when lyrics are shown and not
                     // shown, it will look colorful") - buttons, lyrics and
-                    // disc all render on top of it.
-                    if (_audioArt != null) ...[
+                    // disc all render on top of it. Dropped while the player
+                    // is closing so the exit transition composites a plain
+                    // surface instead of a full-screen blur.
+                    if (_audioArt != null && !_leaving) ...[
                       Image.memory(_audioArt!, fit: BoxFit.cover),
                       BackdropFilter(
                         filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
@@ -10268,8 +10830,7 @@ if (mounted) setState(_applySwipeValue);
                         probe!.audioAlbum!,
                     ].join(' · ');
                     // Long titles/artist scroll horizontally instead of being
-                    // cut off (Mpv-infinity's basicMarquee, user request
-                    // 2026-11-29).
+                    // cut off (a basic marquee, user request 2026-11-29).
                     final titleText = Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 24),
                       child: _MarqueeText(
@@ -10369,6 +10930,14 @@ if (mounted) setState(_applySwipeValue);
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        // The route is on its way out: drop the audio overlay's blurred art
+        // backdrop NOW so the exit transition composites a plain surface. A
+        // late cover-art arrival mid-transition used to flash the blurred
+        // album art over the sliding route (user report 2026-12-10).
+        if (_isAudioOnly && !_leaving) {
+          _leaving = true;
+          if (mounted) setState(() {});
+        }
         final key = _resumeKey;
         if (key.isNotEmpty && _position > Duration.zero) {
           final engine = _mpvActive ? 'mpv' : 'media3';
@@ -10410,7 +10979,7 @@ if (mounted) setState(_applySwipeValue);
           }
 
           if (_isTv && _controlsVisible) {
-            // Just Player style: when controls are visible on TV, let the
+            // When controls are visible on TV, let the
             // normal Android focus system handle arrow keys for button
             // navigation. Only intercept select/play-pause/seek keys.
             if (mediaPlayKey) {
@@ -10451,7 +11020,7 @@ if (mounted) setState(_applySwipeValue);
             return KeyEventResult.ignored;
           }
 
-          // TV with hidden controls: Just Player style - direct key handling
+          // TV with hidden controls: direct key handling
           // for seek/play-pause, any other key shows controls.
           if (_isTv && !_controlsVisible) {
             if (okKey || mediaPlayKey) {
@@ -10509,7 +11078,7 @@ if (mounted) setState(_applySwipeValue);
             return KeyEventResult.ignored;
           } else if (!_controlsVisible && !_inPip) {
             // Any other key while the controls are hidden reveals them
-            // (Just Player behavior).
+            // (standard behaviour).
             _showControls();
             return KeyEventResult.handled;
           }
@@ -10524,7 +11093,15 @@ if (mounted) setState(_applySwipeValue);
             // other child (videoLayer, gestures, controls) so nothing below
             // this route is ever visible.
             const Positioned.fill(child: ColoredBox(color: Colors.black)),
-            Positioned.fill(child: videoLayer),
+            // The platform view (ExoPlayer's PlayerView / mpv's SurfaceView) is wrapped
+            // by PlatformViewLink in its own Focus node for framework<->native
+            // focus sync. Focusable, it is the FIRST focusable widget in this
+            // Stack, so it takes the remote the moment the player opens: every
+            // D-pad press then dies on that node and no control responds
+            // (user report 2026-12-10: video focus unusable, audio fine
+            // because no video surface is mounted for it). A surface has
+            // nothing to focus - exclude the whole subtree.
+            Positioned.fill(child: ExcludeFocus(child: videoLayer)),
             // Full-screen tap + swipe catcher on top of the (Android platform)
             // video layer. Hybrid-composition platform views can swallow
             // touches, so catching gestures one layer up guarantees they always
@@ -10767,7 +11344,7 @@ if (mounted) setState(_applySwipeValue);
                   ),
                 ),
               ),
-            // Playback stats HUD (Infuse-style), top-RIGHT below the top bar
+            // Playback stats HUD, top-RIGHT below the top bar
             // (issue #71: moved to the right side so it never collides with
             // the back button / title on narrow phones). The top bar can
             // overlap it briefly while controls are visible; the chips flash
@@ -10806,8 +11383,8 @@ if (mounted) setState(_applySwipeValue);
                 ),
               ),
             ),
-            // Level slider on the OPPOSITE side from the gesture
-            // (mpv∞'s trick): a left-side brightness swipe renders the
+            // Level slider on the OPPOSITE side from the gesture, so a
+            // left-side brightness swipe renders the
             // slider on the right edge, a right-side volume swipe on
             // the left edge, so the bar never sits under the finger.
             // MUST be a direct child of this Stack: a Positioned inside
@@ -10862,8 +11439,8 @@ if (mounted) setState(_applySwipeValue);
                             .clamp(160.0, 340.0);
                     // Vinyl disc by default; when the user toggled "plain
                     // cover art" (top-bar button) and the file HAS embedded
-                    // art, show a rounded art card instead (Mpv-infinity's
-                    // look). The disc is NOT interactive - the DJ scratch
+                    // art, show a rounded art card instead. The disc is NOT
+                    // interactive - the DJ scratch
                     // gestures were removed 2026-11-27 (see the field docs).
                     final showPlainArt = _audioPlainArt && _audioArt != null;
                     final showLyrics = _lyricsViewOn;
@@ -10983,6 +11560,7 @@ if (mounted) setState(_applySwipeValue);
                         Row(
                           children: [
                             _TvControlButton(
+                              key: const ValueKey('top_bar_back'),
                               onPressed: () => Navigator.of(context).pop(),
                               icon: const Icon(Icons.arrow_back),
                               color: Colors.white,
@@ -11049,6 +11627,7 @@ if (mounted) setState(_applySwipeValue);
                               ],
                               const SizedBox(width: 4),
                              _TvControlButton(
+                                 key: const ValueKey('top_bar_info'),
                                  onPressed: _openVideoInfoSheet,
                                  icon: const Icon(Icons.info_outline),
                                  color: Colors.white,
@@ -11057,6 +11636,7 @@ if (mounted) setState(_applySwipeValue);
                              if (_isAudioOnly && !_inPip) ...[
                                SizedBox(width: 4),
                                _TvControlButton(
+                                 key: const ValueKey('top_bar_art_style'),
                                  onPressed: _toggleAudioArtStyle,
                                  icon: Icon(_audioPlainArt
                                      ? Icons.album
@@ -11064,14 +11644,15 @@ if (mounted) setState(_applySwipeValue);
                                  color: Colors.white,
                                  onFocusChange: (_) => _showControls(),
                                ),
-                               // Lyrics button (Mpv-infinity's in-place
-                               // lyrics toggle, user request 2026-11-28):
+                               // Lyrics button (the in-place lyrics toggle,
+                               // user request 2026-11-28):
                                // swaps the centre artwork for the synced
                                // lyric list. Only offered when the file
                                // actually has synced lyrics.
                                if (_hasLyrics) ...[
                                  SizedBox(width: 4),
                                  _TvControlButton(
+                                   key: const ValueKey('top_bar_lyrics'),
                                    onPressed: _toggleLyricsView,
                                    icon: Icon(Icons.lyrics),
                                    color: _showLyrics
@@ -11086,6 +11667,7 @@ if (mounted) setState(_applySwipeValue);
                              if ((_mpvReady || _exo != null) && !_isAudioOnly) ...[
                                SizedBox(width: 4),
                                _TvControlButton(
+                                 key: const ValueKey('top_bar_tune'),
                                  onPressed: _touchLocked
                                      ? null
                                      : (_mpvActive || _mpvReady)
@@ -11151,7 +11733,7 @@ if (mounted) setState(_applySwipeValue);
                 child: Center(
                   // Audio-only playback hides the centre pill entirely - the
                   // music transport row lives in the bottom bar under the
-                  // seekbar (Mpv-infinity layout, user request 2026-11-27).
+                  // seekbar (user request 2026-11-27).
                   child: _isAudioOnly && !_inPip
                       ? const SizedBox.shrink()
                       : Row(
@@ -11166,6 +11748,7 @@ if (mounted) setState(_applySwipeValue);
                       // the chrome down below.
                       if (_chapters.length > 1) ...[
                         _chapterButton(
+                          key: const ValueKey('transport_prev_chapter'),
                           icon: const Icon(Icons.skip_previous),
                           onPressed: _gotoPreviousChapter,
                         ),
@@ -11175,14 +11758,11 @@ if (mounted) setState(_applySwipeValue);
                       // gesture); phones use the double-tap-to-seek gesture.
                       if (_isTv) ...[
                         _TvControlButton(
+                          key: const ValueKey('transport_seek_back'),
                           focusNode: _seekBackFocusNode,
-                          // Default focus lives here when chapters are loaded
-                          // (see _transportDefaultFocusNode). The flip happens
-                          // both when the file already has chapters at open and
-                          // when they arrive mid-playback: the chapter buttons
-                          // being prepended to this row rebuilds the children,
-                          // and Focus re-requests on an autofocus false->true.
-                          autofocus: _chapters.length > 1,
+                          // Never autofocus: the reveal belongs to play/pause
+                          // (user report 2026-12-10). The node stays for the
+                          // info sheet / tests to target if ever needed.
                           onPressed: !_backendReady
                               ? null
                               : () => _seekBy(const Duration(seconds: -10)),
@@ -11194,10 +11774,11 @@ if (mounted) setState(_applySwipeValue);
                         SizedBox(width: 8),
                       ],
                       _TvControlButton(
+                        key: const ValueKey('transport_play_pause'),
                         focusNode: _playPauseFocusNode,
                         onPressed: !_backendReady ? null : _togglePlayPause,
                         iconSize: 72,
-                        autofocus: _chapters.length <= 1,
+                        autofocus: true,
                         alwaysShowHighlight: !_isTv,
                         icon: Icon(
                           _completed
@@ -11212,6 +11793,7 @@ if (mounted) setState(_applySwipeValue);
                       if (_isTv) ...[
                         SizedBox(width: 8),
                         _TvControlButton(
+                          key: const ValueKey('transport_seek_forward'),
                           onPressed: !_backendReady
                               ? null
                               : () => _seekBy(const Duration(seconds: 10)),
@@ -11224,6 +11806,7 @@ if (mounted) setState(_applySwipeValue);
                       if (_chapters.length > 1) ...[
                         SizedBox(width: 8),
                         _chapterButton(
+                          key: const ValueKey('transport_next_chapter'),
                           icon: const Icon(Icons.skip_next),
                           onPressed: _gotoNextChapter,
                         ),
@@ -11334,8 +11917,8 @@ if (mounted) setState(_applySwipeValue);
                               ),
                               // Audio-only: the bottom bar shows the MUSIC
                               // transport row (shuffle/prev/play/next/repeat)
-                              // under the seekbar, like Mpv-infinity's audio
-                              // screen (user screenshot 2026-11-27).
+                              // under the seekbar (user screenshot
+                              // 2026-11-27).
                               if (_isAudioOnly && !_inPip)
                                 Center(
                                   child: _audioTransportRow(inBottomBar: true),
@@ -11346,12 +11929,14 @@ if (mounted) setState(_applySwipeValue);
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   _TvControlButton(
+                                    key: const ValueKey('bottom_bar_audio'),
                                     onPressed: _openAudioTrackSheet,
                                     icon: const Icon(Icons.graphic_eq),
                                     color: Colors.white,
                                     onFocusChange: (_) => _showControls(),
                                   ),
                                   _TvControlButton(
+                                    key: const ValueKey('bottom_bar_subs'),
                                     onPressed: _openSubtitleSheet,
                                     icon: Icon(
                                       (_mpvReady
@@ -11986,8 +12571,8 @@ class _MpvPictureControls extends StatelessWidget {
   }
 }
 
-/// Horizontally auto-scrolling single-line text (Mpv-infinity's
-/// `basicMarquee`, user request 2026-11-29: "when title is longer and doesnt
+/// Horizontally auto-scrolling single-line text (a basic marquee, user
+/// request 2026-11-29: "when title is longer and doesnt
 /// fit it should auto move like scroll"). Ping-pong scroll, only when the
 /// text actually overflows its box; static otherwise.
 class _MarqueeText extends StatefulWidget {
@@ -12058,15 +12643,15 @@ class _MarqueeTextState extends State<_MarqueeText>
   }
 }
 
-/// In-place synced lyrics view for audio-only playback (Mpv-infinity's
-/// LyricsView pattern, user request 2026-11-28, polished 2026-11-29): a
+/// In-place synced lyrics view for audio-only playback (user request
+/// 2026-11-28, polished 2026-11-29): a
 /// scrollable list shown in the MIDDLE of the screen instead of the artwork
 /// when the top-bar lyrics button is on.
 ///
 /// - Fixed [itemExtent] per line so the active line is centered by ONE exact,
 ///   smooth `animateTo` (no estimate+refine double jump - user report
 ///   2026-11-29: "whole lyrics just moves down and lifts up").
-/// - Distance-based animated opacity (Mpv-infinity's LineAlpha: active 1.0,
+/// - Distance-based animated opacity (active 1.0,
 ///   dist 1 = 0.70, dist 2 = 0.50, else 0.38): sung lines FADE OUT and upcoming
 ///   lines FADE IN as they approach the active one, so the list never looks
 ///   cluttered.
@@ -12092,7 +12677,7 @@ class _LyricsView extends StatefulWidget {
   /// False for plain (unsynced) lyrics: no highlight, no auto-scroll, no tap.
   final bool synced;
 
-  /// Tap-a-line-to-seek callback (Mpv-infinity seeks absolute+exact).
+  /// Tap-a-line-to-seek callback (an absolute, exact seek).
   final void Function(int ms)? onSeekToMs;
 
   @override
@@ -12586,6 +13171,7 @@ Widget _tvListTile({
 
 class _TvControlButton extends StatefulWidget {
   const _TvControlButton({
+    super.key,
     required this.icon,
     required this.onPressed,
     this.focusNode,
@@ -12658,8 +13244,8 @@ class _TvControlButtonState extends State<_TvControlButton> {
           final focused = (_node.hasFocus || widget.alwaysShowHighlight) && enabled;
           final primary = Theme.of(context).colorScheme.primary;
 
-          // No focus RING (user decision 2026-11-30, matching Nova / Just
-          // Player / mpv-android): just a scale-up + soft tint, so focus is
+          // No focus RING (user decision 2026-11-30, matching the usual TV
+          // behaviour): just a scale-up + soft tint, so focus is
           // visible without drawing a border over the video.
           //
           // Use GestureDetector + Icon instead of IconButton: IconButton

@@ -2116,6 +2116,18 @@
     "description": "Translated key"
   },
   "playerPlaybackStats": "Estadísticas de reproducción",
+  "playerStreamQuality": "Calidad del flujo",
+  "@playerStreamQuality": {
+    "description": "Titulo de la hoja de calidad"
+  },
+  "playerStreamQualityCaption": "La transcodificación re-codifica en el servidor. Se pierden Dolby Vision y HDR.",
+  "@playerStreamQualityCaption": {
+    "description": "Aviso de que los niveles pierden Dolby Vision / HDR"
+  },
+  "playerStreamQualityFailed": "No se pudo cambiar la calidad del flujo.",
+  "@playerStreamQualityFailed": {
+    "description": "SnackBar cuando no se puede construir la URL del nivel"
+  },
   "@playerPlaybackStats": {
     "description": "Live playback performance HUD (resolution, decoder, fps, bitrates) toggle"
   },
@@ -2274,5 +2286,125 @@
   "playerSecondarySubtitleTop": "Subtítulo secundario (arriba)",
   "@playerSecondarySubtitleTop": {
     "description": "Header for the secondary subtitle list in the MPV CC sheet"
+  },
+  "playerScreenshot": "Captura de pantalla",
+  "@playerScreenshot": {
+    "description": "player sheet row title"
+  },
+  "playerScreenshotTitle": "Captura de pantalla",
+  "@playerScreenshotTitle": {
+    "description": "sheet title"
+  },
+  "playerScreenshotSave": "Guardar en Fotos",
+  "@playerScreenshotSave": {
+    "description": "save row"
+  },
+  "playerScreenshotShare": "Compartir",
+  "@playerScreenshotShare": {
+    "description": "share row"
+  },
+  "playerScreenshotNote": "Captura el fotograma tal como se muestra - Dolby Vision / HDR aparece con mapeo tonal, y los subtítulos o controles no están incluidos.",
+  "@playerScreenshotNote": {
+    "description": "note about what the capture contains"
+  },
+  "playerScreenshotUnavailable": "No se puede capturar esta ruta de reproduccion. Una captura necesita la superficie de video, y esta no es capturable (picture-in-picture, el ajuste de mapeo tonal SDR por hardware, o la ruta de software en iPad).",
+  "@playerScreenshotUnavailable": {
+    "description": "shown when the engine cannot capture"
+  },
+  "playerScreenshotFailed": "No se pudo guardar ni compartir la captura de pantalla.",
+  "@playerScreenshotFailed": {
+    "description": "error line when the save fails"
+  },
+  "fileBrowserRename": "Cambiar nombre",
+  "@fileBrowserRename": {
+    "description": "selection menu item"
+  },
+  "fileBrowserMoveAction": "Mover a carpeta",
+  "@fileBrowserMoveAction": {
+    "description": "selection menu item"
+  },
+  "fileBrowserNewFolder": "Nueva carpeta",
+  "@fileBrowserNewFolder": {
+    "description": "app bar button tooltip/title"
+  },
+  "fileBrowserMoveBanner": "Mover {count} elementos aquí",
+  "@fileBrowserMoveBanner": {
+    "description": "move destination banner, count placeholder"
+  },
+  "fileBrowserMoveOne": "Mover 1 elemento aquí",
+  "@fileBrowserMoveOne": {
+    "description": "move destination banner, singular"
+  },
+  "fileBrowserMoveHere": "Mover aquí",
+  "@fileBrowserMoveHere": {
+    "description": "move banner confirm button"
+  },
+  "fileBrowserMoveCancel": "Cancelar",
+  "@fileBrowserMoveCancel": {
+    "description": "move banner cancel button"
+  },
+  "fileBrowserRenameTitle": "Cambiar nombre",
+  "@fileBrowserRenameTitle": {
+    "description": "rename dialog title"
+  },
+  "fileBrowserRenameHint": "Nombre nuevo",
+  "@fileBrowserRenameHint": {
+    "description": "rename dialog field hint"
+  },
+  "fileBrowserNewFolderTitle": "Nueva carpeta",
+  "@fileBrowserNewFolderTitle": {
+    "description": "new folder dialog title"
+  },
+  "fileBrowserNewFolderHint": "Nombre de la carpeta",
+  "@fileBrowserNewFolderHint": {
+    "description": "new folder dialog field hint"
+  },
+  "fileBrowserNameInvalid": "Los nombres no pueden estar vacíos, contener /, ni ser solo puntos",
+  "@fileBrowserNameInvalid": {
+    "description": "name validation message"
+  },
+  "fileBrowserManageUnsupported": "Esta acción solo funciona con archivos locales",
+  "@fileBrowserManageUnsupported": {
+    "description": "snackbar when a network path is offered"
+  },
+  "homeBrowser": "Navegador",
+  "@homeBrowser": {
+    "description": "Home + sheet row that opens the in-app browser"
+  },
+  "homeBrowserSubtitle": "Abre un enlace que tengas tú mismo",
+  "@homeBrowserSubtitle": {
+    "description": "Home + sheet Browser row subtitle"
+  },
+  "browserNewTab": "Nueva pestaña",
+  "@browserNewTab": {
+    "description": "Tooltip for the tab strip's + button"
+  },
+  "browserCloseTab": "Cerrar pestaña",
+  "@browserCloseTab": {
+    "description": "Tooltip for a tab's close button"
+  },
+  "browserGoBack": "Atrás",
+  "@browserGoBack": {
+    "description": "Toolbar back button tooltip"
+  },
+  "browserGoForward": "Adelante",
+  "@browserGoForward": {
+    "description": "Toolbar forward button tooltip"
+  },
+  "browserReload": "Recargar",
+  "@browserReload": {
+    "description": "Toolbar reload button tooltip"
+  },
+  "browserAddressHint": "Introduce una dirección web",
+  "@browserAddressHint": {
+    "description": "Address field hint"
+  },
+  "browserAddressInvalid": "Introduce una dirección web válida",
+  "@browserAddressInvalid": {
+    "description": "Snackbar when the address field holds something that is not a url"
+  },
+  "browserBlocked": "{count} bloqueadas",
+  "@browserBlocked": {
+    "description": "Toolbar counter for requests the ad-block filter refused on this tab, count placeholder"
   }
 }

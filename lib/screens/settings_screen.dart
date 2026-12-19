@@ -70,15 +70,231 @@ import 'credential_dialogs.dart';
 import 'paywall_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.onFocusBottomNav});
+
+  /// Focuses one of the app shell's bottom tabs, by index.
+  ///
+  /// Used by the TV escape sentinels: DOWN past the end of the left rail goes
+  /// to the Library tab, DOWN past the end of the right pane to the Settings
+  /// tab - the tab below the pane the user was in, so UP brings them back.
+  final void Function(int tabIndex)? onFocusBottomNav;
+
+  /// The node focused immediately before the current one, recorded by the
+  /// State's focus listener. Only the node is kept synchronously - the
+  /// ancestor question below is answered lazily, because walking the tree
+  /// during a focus notification is unsafe (elements deactivate mid-change).
+  static FocusNode? _focusBeforeLast;
+
+  /// Whether the node focused just before the current one was inside this
+  /// screen - lets the escape sentinels tell "the user walked DOWN this
+  /// column" from "the user came back UP from the app's bottom bar". The two
+  /// need opposite destinations.
+  static bool get cameFromInsideSettings {
+    final ctx = _focusBeforeLast?.context;
+    // A deactivated element (the pane rebuilt under focus) has no safe
+    // ancestors to walk - read it as "outside".
+    if (ctx == null || !ctx.mounted) return false;
+    return ctx.findAncestorWidgetOfExactType<SettingsScreen>() != null;
+  }
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
+/// A category in the TV Settings rail.
+class _SettingsDestination {
+  _SettingsDestination({
+    required this.label,
+    required this.icon,
+    required this.rows,
+  });
+
+  final String label;
+  final IconData icon;
+
+  /// The section's rows - the same builder the accordion passes to
+  /// `ExpansionTile(children:)`.
+  final List<Widget> Function() rows;
+}
+
+/// One option in a chooser dialog.
+class _OptionSpec<T> {
+  const _OptionSpec(this.value, this.label, [this.subtitle, this.dense = false]);
+
+  final T value;
+  final String label;
+  final String? subtitle;
+  final bool dense;
+}
+
+/// Radio-style option list that works with a D-pad: options select on
+/// ACTIVATION (tap / OK key), never on focus move.
+///
+/// A `RadioGroup` selects as the arrow keys move focus (its documented
+/// keyboard behavior), so on a TV every arrow press picked an option and the
+/// dialog closed the moment the user browsed past their current choice.
+/// On TV the rows are therefore [TvTile]s; on touch the original radio group
+/// stays, where a tap IS the selection.
+class _OptionChooser<T> extends StatelessWidget {
+  const _OptionChooser({
+    required this.groupValue,
+    required this.options,
+    required this.onChanged,
+    this.scroll = true,
+  });
+
+  final T groupValue;
+  final List<_OptionSpec<T>> options;
+  final ValueChanged<T> onChanged;
+
+  /// Wrap the list in its own scroll view. Off when the caller already
+  /// scrolls (the interpolation sheet nests two choosers in one scroll view,
+  /// and a nested scrollable has unbounded height inside it).
+  final bool scroll;
+
+  @override
+  Widget build(BuildContext context) {
+    late final Widget rows;
+    if (!isTvMode(context)) {
+      rows = RadioGroup<T>(
+        groupValue: groupValue,
+        onChanged: (v) {
+          if (v != null) onChanged(v);
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final o in options)
+              RadioListTile<T>(
+                value: o.value,
+                dense: o.dense,
+                title: Text(o.label),
+                subtitle: o.subtitle == null
+                    ? null
+                    : Text(o.subtitle!, style: const TextStyle(fontSize: 12)),
+              ),
+          ],
+        ),
+      );
+    } else {
+      rows = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final o in options)
+            TvTile(
+              leading: Icon(
+                groupValue == o.value
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+              ),
+              title: Text(o.label),
+              subtitle: o.subtitle == null ? null : Text(o.subtitle!),
+              dense: o.dense,
+              selected: groupValue == o.value,
+              onTap: () => onChanged(o.value),
+            ),
+        ],
+      );
+    }
+    if (!scroll) return rows;
+    return SingleChildScrollView(child: rows);
+  }
+}
+
+/// The green subscription-state pill shown on the Premium section's row.
+///
+/// This exact pill used to sit on the Premium RAIL row as well, which repeated
+/// the state in two places at once (user request 2026-12-12: "remove it as on
+/// right side it already has, just make active badge which is on right side
+/// inside a pill"). It now renders only here - "Trial" during the 7-day trial,
+/// "Active" for a paying subscriber - and nowhere on the rail.
+Widget _premiumStatePill(String label) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: Colors.greenAccent.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Text(
+      label,
+      style: const TextStyle(
+        color: Colors.greenAccent,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+}
+
+/// A zero-height focusable at the end of a TV settings pane.
+///
+/// DOWN past the last row lands here, and focus is handed to the app's bottom
+/// navigation - specifically [tabIndex], the tab below THIS pane - so the
+/// D-pad never wraps back to the other pane half-way up the screen, and UP
+/// from the bottom bar returns the user where they came from.
+class _SettingsExitSentinel extends StatelessWidget {
+  const _SettingsExitSentinel({
+    required this.onArriveFromInside,
+    required this.onArriveFromOutside,
+  });
+
+  /// The user walked DOWN this column and wants to leave the screen.
+  final VoidCallback onArriveFromInside;
+
+  /// The user came back UP from the app's bottom bar and wants in.
+  final VoidCallback onArriveFromOutside;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: true,
+      onFocusChange: (hasFocus) {
+        if (!hasFocus) return;
+        // Decide after the frame settles: the tree can be unstable while a
+        // focus notification is being dispatched, and the decision walks it.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted) return;
+          if (SettingsScreen.cameFromInsideSettings) {
+            onArriveFromInside();
+          } else {
+            onArriveFromOutside();
+          }
+        });
+      },
+      child: const SizedBox(height: 1),
+    );
+  }
+}
+
 class _SettingsScreenState extends State<SettingsScreen> {
   int _diskBytes = 0;
   int _imageCacheBytes = 0;
+  /// The TV rail's selected destination label. State-only: the shell's
+  /// IndexedStack keeps the screen alive across tab switches, which is the
+  /// only lifetime this needs (it is not persisted across sessions).
+  String _selectedCategoryLabel = 'General';
+
+  /// Focus targets for the TV two-pane layout. Focus is requested explicitly
+  /// rather than with `autofocus`: a ListView's own internal Focus node
+  /// attaches BEFORE its children's, so an autofocus row always loses the
+  /// race to the scrollable it sits in.
+  final GlobalKey _selectedDestinationKey = GlobalKey();
+
+  /// The last rail entry and the last right-pane row - where focus returns
+  /// when the user comes back UP from the app's bottom navigation bar.
+  final GlobalKey _railLastRowKey = GlobalKey();
+  final GlobalKey _paneLastRowKey = GlobalKey();
+
+  /// The right pane's rows, focused (at its first focusable row) once a
+  /// destination is selected.
+  final GlobalKey _paneRowsKey = GlobalKey();
+
+  /// Arms the one-time "selected category holds focus" request.
+  bool _railFocusArmed = false;
+
+  /// The node focused immediately before the current one (for
+  /// [_trackFocus]).
+  FocusNode? _lastFocusNode;
   bool _otherVideos = false;
   bool _cleared = false;
   bool _passthrough = false;
@@ -151,6 +367,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    // Track where focus moves so the escape sentinels can tell "the user
+    // walked DOWN this column" from "the user came back UP from the app's
+    // bottom bar" - the two need opposite destinations.
+    FocusManager.instance.addListener(_trackFocus);
     unawaited(HideSpoilersStore.instance.load());
     _refreshDiskSize();
     _loadPassthrough();
@@ -179,6 +399,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadAutoCheckUpdates();
     _loadIosUpscaleSupport();
     _loadMetadataCheck();
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_trackFocus);
+    super.dispose();
+  }
+
+  /// Remembers the node focused just before the current one - the sentinels
+  /// read it to decide where focus should go.
+  void _trackFocus() {
+    final now = FocusManager.instance.primaryFocus;
+    if (now == _lastFocusNode) return;
+    SettingsScreen._focusBeforeLast = _lastFocusNode;
+    _lastFocusNode = now;
   }
 
   Future<void> _loadMetadataCheck() async {
@@ -481,64 +716,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       l.settingsMpvInterpolationTarget,
                       style: Theme.of(ctx).textTheme.labelLarge,
                     ),
-                    RadioGroup<int>(
+                    _OptionChooser<int>(
                       groupValue: fps,
+                      scroll: false,
+                      options: [
+                        for (final choice
+                            in MpvInterpolationStore.targetFpsChoices)
+                          _OptionSpec<int>(
+                            choice,
+                            choice <= 0
+                                ? l.settingsMpvInterpolationOff
+                                : l.settingsMpvInterpolationFps(choice),
+                            null,
+                            true,
+                          ),
+                      ],
                       onChanged: (v) async {
-                        if (v == null) return;
                         fps = v;
                         await save();
                         setDialogState(() {});
                       },
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final choice
-                              in MpvInterpolationStore.targetFpsChoices)
-                            RadioListTile<int>(
-                              value: choice,
-                              dense: true,
-                              title: Text(
-                                choice <= 0
-                                    ? l.settingsMpvInterpolationOff
-                                    : l.settingsMpvInterpolationFps(choice),
-                              ),
-                            ),
-                        ],
-                      ),
                     ),
                     const Divider(height: 16),
                     Text(
                       l.settingsMpvInterpolationQuality,
                       style: Theme.of(ctx).textTheme.labelLarge,
                     ),
-                    RadioGroup<MpvInterpolationFilter>(
+                    _OptionChooser<MpvInterpolationFilter>(
                       groupValue: filter,
+                      scroll: false,
+                      options: [
+                        for (final choice in MpvInterpolationFilter.values)
+                          _OptionSpec<MpvInterpolationFilter>(
+                            choice,
+                            switch (choice) {
+                              MpvInterpolationFilter.oversample =>
+                                l.settingsMpvInterpolationQualitySharp,
+                              MpvInterpolationFilter.linear =>
+                                l.settingsMpvInterpolationQualityBalanced,
+                              MpvInterpolationFilter.bicubic =>
+                                l.settingsMpvInterpolationQualitySmooth,
+                            },
+                            null,
+                            true,
+                          ),
+                      ],
                       onChanged: (v) async {
-                        if (v == null) return;
                         filter = v;
                         await save();
                         setDialogState(() {});
                       },
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final choice in MpvInterpolationFilter.values)
-                            RadioListTile<MpvInterpolationFilter>(
-                              value: choice,
-                              dense: true,
-                              title: Text(
-                                switch (choice) {
-                                  MpvInterpolationFilter.oversample =>
-                                    l.settingsMpvInterpolationQualitySharp,
-                                  MpvInterpolationFilter.linear =>
-                                    l.settingsMpvInterpolationQualityBalanced,
-                                  MpvInterpolationFilter.bicubic =>
-                                    l.settingsMpvInterpolationQualitySmooth,
-                                },
-                              ),
-                            ),
-                        ],
-                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -573,19 +800,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: SizedBox(
           width: double.maxFinite,
           height: 360,
-          child: RadioGroup<String>(
+          child: _OptionChooser<String>(
             groupValue: current,
+            options: [
+              for (final l in subtitleLanguages)
+                _OptionSpec<String>(l.iso639_2, l.displayName),
+            ],
             onChanged: (v) => Navigator.pop(ctx, v),
-            child: ListView.builder(
-              itemCount: subtitleLanguages.length,
-              itemBuilder: (_, i) {
-                final l = subtitleLanguages[i];
-                return RadioListTile<String>(
-                  value: l.novaCode,
-                  title: Text(l.displayName),
-                );
-              },
-            ),
           ),
         ),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(AppLocalizations.of(context).commonCancel))],
@@ -610,19 +831,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: SizedBox(
           width: double.maxFinite,
           height: 360,
-          child: RadioGroup<int>(
+          child: _OptionChooser<int>(
             groupValue: _subEncoding,
+            options: [
+              for (final e in subtitleEncodings)
+                _OptionSpec<int>(e.codepage, e.displayName),
+            ],
             onChanged: (v) => Navigator.pop(ctx, v),
-            child: ListView.builder(
-              itemCount: subtitleEncodings.length,
-              itemBuilder: (_, i) {
-                final e = subtitleEncodings[i];
-                return RadioListTile<int>(
-                  value: e.codepage,
-                  title: Text(e.displayName),
-                );
-              },
-            ),
           ),
         ),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancel'))],
@@ -1241,10 +1456,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isTv = isTvMode(context);
     // Refresh cache size on every build so it stays live as images are cached.
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshDiskSize());
 
+    final isTv = isTvMode(context) || isWideScreen(context);
     return SafeArea(
       child: TvOverscan(
         child: Theme(
@@ -1256,115 +1471,509 @@ class _SettingsScreenState extends State<SettingsScreen> {
           data: Theme.of(context).copyWith(
             dividerColor: Colors.transparent,
           ),
-          child: ListView(
+          // Any WIDE window gets the two-pane layout (contributor report
+          // 2026-12-09: the accordion made every setting an expand-then-scroll
+          // hunt with a D-pad; user request 2026-12-11: tablets and iPads have
+          // the width for it too). The gate is width, so a phone in landscape
+          // gets it and an iPad's Split View half keeps the single-column
+          // accordion - and rotating or resizing switches between them on its
+          // own. Everything TV-specific inside the two-pane stays gated on
+          // isTvMode, so a tablet gets a native rail and touch choosers.
+          child: isTv ? _tvTwoPane() : ListView(
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             // Premium section - shown when paywall is effective (iOS builds
             // with PAYWALL_ENABLED, or Android debug with simulate-free-user).
-            if (Entitlements.instance.effectivePaywallEnabled) ...[
-              ListenableBuilder(
-                listenable: Entitlements.instance,
-                builder: (context, _) {
-                  final e = Entitlements.instance;
-                  final entitled = e.isEntitled;
-                  // While the store has not answered yet, we do NOT know
-                  // whether the customer is subscribed - saying "Unlock"
-                  // would be a lie that shows up as a paywall for someone
-                  // who has been paying for months (the first StoreKit
-                  // query after an update took 3.5s on the iPad). Show
-                  // "Checking…" until the answer (or the cached
-                  // entitlement from this install) arrives. The window is
-                  // bounded, so the Unlock button always comes back.
-                  final checking = e.entitlementChecking;
-                  // Lifetime users: button vanishes entirely.
-                  final showButton = !checking && (!entitled || e.trialActive);
-                  return ListTile(
-                    leading: Icon(
-                      Icons.workspace_premium,
-                      color: entitled ? theme.colorScheme.primary : null,
-                    ),
-                    title: const Text('DreamPlayer Premium'),
-                    subtitle: Text(
-                      checking
-                          ? 'Checking your purchase…'
-                          : entitled
-                              ? 'Thank you for supporting DreamPlayer'
-                              : 'Unlock all premium features',
-                    ),
-                    trailing: checking
-                        ? const Icon(Icons.hourglass_empty, size: 16)
-                        : showButton
-                            ? TextButton(
-                                onPressed: () => showPaywall(context),
-                                style: TextButton.styleFrom(
-                                  backgroundColor: theme.colorScheme.primary,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 8),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                child: const Text(
-                                  'Unlock',
-                                  style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600),
-                                ),
-                              )
-                            : const Text(
-                                'Active',
-                                style: TextStyle(
-                                  color: Colors.greenAccent,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                  );
-                },
-              ),
-              Divider(color: Theme.of(context).dividerColor),
-            ],
+            if (Entitlements.instance.effectivePaywallEnabled) ..._sectionPremium(),
             // Support (donations) is Android-only: it unlocks nothing (fine
             // under Guideline 3.1.1) but the Razorpay/GitHub-Sponsors links
             // are out of place on iOS, where the paid tier is the IAP paywall.
-            if (defaultTargetPlatform != TargetPlatform.iOS) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Text(
-                  'Support',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              for (final option in supportOptions)
-                TvTile(
-                  leading: Icon(option.icon),
-                  title: Text(option.title),
-                  subtitle: Text(option.subtitle),
-                  trailing: const Icon(Icons.open_in_new, size: 18),
-                  onTap: () async {
-                    try {
-                      await openSupportUrl(option.url);
-                    } on PlatformException {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(AppLocalizations.of(context).settingsCouldNotOpenLink),
-                          ),
-                        );
-                      }
-                    }
-                  },
-                ),
-              Divider(color: Theme.of(context).dividerColor),
-            ],
+            if (defaultTargetPlatform != TargetPlatform.iOS) ..._sectionSupport(),
             // === General ===
+            // Keys on every top-level child of this list: the paywall rows are
+            // conditional on effectivePaywallEnabled, so without them its
+            // insertion shifts the unkeyed ExpansionTile State objects by index
+            // (toggling the debug free-user switch retracted General and
+            // dropped Player open - user report 2026-12-11).
             ExpansionTile(
+              key: const ValueKey('settings_section_general'),
               leading: const Icon(Icons.settings),
               title: Text('General'),
               childrenPadding: const EdgeInsets.only(bottom: 8),
-              children: [
+              children: _sectionGeneral(),
+            ),
+            const _LayoutSection(key: ValueKey('settings_section_layout')),
+            // === Player ===
+            ExpansionTile(
+              key: const ValueKey('settings_section_player'),
+              leading: const Icon(Icons.play_circle_outline),
+              title: Text(AppLocalizations.of(context).settingsPlayer),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: _sectionPlayer(),
+            ),
+            // === Audio ===
+            // Android has the engine-level audio DSP (downmix, boost, night
+            // mode, HDMI passthrough); iOS has the spatial-audio opt-in.
+            // Gate the ROW, never the section - a blanket platform gate on a
+            // section silently takes every later row with it.
+            if (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS)
+              ExpansionTile(
+                key: const ValueKey('settings_section_audio'),
+                leading: const Icon(Icons.surround_sound),
+                title: Text(AppLocalizations.of(context).settingsAudio),
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                children: _sectionAudio(),
+              ),
+            // === Subtitles ===
+            ExpansionTile(
+              key: const ValueKey('settings_section_subtitles'),
+              leading: const Icon(Icons.subtitles),
+              title: Text(AppLocalizations.of(context).settingsSubtitles),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: _sectionSubtitles(),
+            ),
+            // === Metadata ===
+            ExpansionTile(
+              key: const ValueKey('settings_section_metadata'),
+              leading: const Icon(Icons.movie),
+              title: Text(AppLocalizations.of(context).settingsMetadata),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: _sectionMetadata(),
+
+            ),
+            // === SIMKL ===
+            if (simklClientId.isNotEmpty)
+              ExpansionTile(
+                key: const ValueKey('settings_section_simkl'),
+                leading: const Icon(Icons.sync),
+                title: const Text('SIMKL'),
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                children: _sectionSimkl(),
+              ),
+            // === About ===
+            ExpansionTile(
+              key: const ValueKey('settings_section_about'),
+              leading: const Icon(Icons.info_outline),
+              title: Text(AppLocalizations.of(context).settingsAbout),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: _sectionAbout(),
+            ),
+            Divider(
+              key: const ValueKey('settings_help_divider'),
+              color: Theme.of(context).dividerColor,
+            ),
+            ..._sectionHelp(),
+            Padding(
+              key: const ValueKey('settings_footer'),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: Column(
+                children: [
+                  Text(
+                    'Made with ❤️ by Mangesh Ghodke',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'DreamPlayer',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          ),
+          ),
+      ),
+    );
+  }
+
+  /// One entry of the TV Settings rail: the section's icon and label plus the
+  /// rows it renders in the right pane.
+  ///
+  /// The [rows] function is the SAME builder the accordion renders inside its
+  /// `ExpansionTile(children:)`, so a section's rows exist exactly once in
+  /// this file and the two layouts cannot drift.
+  List<_SettingsDestination> _tvDestinations() {
+    final list = <_SettingsDestination>[
+      if (Entitlements.instance.effectivePaywallEnabled)
+        _SettingsDestination(
+          label: 'Premium',
+          icon: Icons.workspace_premium,
+          // Premium's rows now INCLUDE Restore Purchases (it moves inside
+          // Premium on iOS, matching the iPad request), so the rail has just
+          // one Premium destination and the state pill lives in the pane.
+          rows: _sectionPremium,
+        ),
+      if (defaultTargetPlatform != TargetPlatform.iOS)
+        _SettingsDestination(
+          label: 'Support',
+          icon: Icons.volunteer_activism,
+          rows: _sectionSupport,
+        ),
+      _SettingsDestination(
+        label: 'General',
+        icon: Icons.settings,
+        rows: _sectionGeneral,
+      ),
+      _SettingsDestination(
+        label: 'Appearance',
+        icon: Icons.palette_outlined,
+        rows: _sectionAppearance,
+      ),
+      _SettingsDestination(
+        label: 'Player',
+        icon: Icons.play_circle_outline,
+        rows: _sectionPlayer,
+      ),
+      _SettingsDestination(
+        label: 'Audio',
+        icon: Icons.surround_sound,
+        rows: _sectionAudio,
+      ),
+      _SettingsDestination(
+        label: 'Subtitles',
+        icon: Icons.subtitles,
+        rows: _sectionSubtitles,
+      ),
+      _SettingsDestination(
+        label: 'Metadata',
+        icon: Icons.movie,
+        rows: _sectionMetadata,
+      ),
+      if (simklClientId.isNotEmpty)
+        _SettingsDestination(
+          label: 'SIMKL',
+          icon: Icons.sync,
+          rows: _sectionSimkl,
+        ),
+      _SettingsDestination(
+        label: 'About',
+        icon: Icons.info_outline,
+        rows: _sectionAbout,
+      ),
+      _SettingsDestination(
+        label: 'Help',
+        icon: Icons.help_outline,
+        rows: _sectionHelp,
+      ),
+    ];
+    return list;
+  }
+
+  /// The TV two-pane Settings: a category rail on the left, the selected
+  /// category's settings on the right. Every section body is shared with the
+  /// accordion (see the [_SettingsDestination] builders), so the two layouts
+  /// cannot drift.
+  Widget _tvTwoPane() {
+    final destinations = _tvDestinations();
+    // Keep the selection valid when a conditional section disappears (SIMKL
+    // only exists in some builds) - fall back to the first visible one.
+    final selected = destinations.firstWhere(
+      (d) => d.label == _selectedCategoryLabel,
+      orElse: () => destinations.first,
+    );
+
+    // First build of the pane: put focus on the selected category so the
+    // first D-pad press does something useful (the player does the same with
+    // play/pause on reveal). One-shot: a re-arming loop would keep stealing
+    // focus back to the rail on every rebuild, which fights
+    // `_selectCategory`'s hand-off to the right pane.
+    if (!_railFocusArmed) {
+      _railFocusArmed = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _focusNodeUnder(_selectedDestinationKey)?.requestFocus();
+      });
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 264,
+          child: ListView(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            children: [
+              for (final dest in destinations)
+                TvTile(
+                  leading: Icon(dest.icon),
+                  title: Text(dest.label),
+                  selected: dest.label == selected.label,
+                  key: dest.label == selected.label
+                      ? _selectedDestinationKey
+                      : null,
+                  trailing: null,
+                  onTap: () => _selectCategory(dest.label),
+                ),
+              // End of the rail: DOWN here goes to the Library tab (the
+              // bottom tab nearest this column); UP back from it returns to
+              // the last rail entry.
+              _SettingsExitSentinel(
+                onArriveFromInside: () =>
+                    widget.onFocusBottomNav?.call(0),
+                onArriveFromOutside: () =>
+                    _focusNodeUnder(_railLastRowKey)?.requestFocus(),
+              ),
+            ],
+          ),
+        ),
+        VerticalDivider(
+          width: 1,
+          color: Theme.of(context).dividerColor,
+        ),
+        Expanded(
+          // The key resets the scroll offset when the category changes, so a
+          // long section never opens scrolled to where the last one ended.
+          child: Focus(
+            // LEFT inside the settings must land on the category the user is
+            // reading, not on whichever rail row happens to sit at a similar
+            // height - the default directional traversal only knows geometry.
+            onKeyEvent: (node, event) {
+              if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                return KeyEventResult.ignored;
+              }
+              if (event.logicalKey != LogicalKeyboardKey.arrowLeft) {
+                return KeyEventResult.ignored;
+              }
+              _focusNodeUnder(_selectedDestinationKey)?.requestFocus();
+              return KeyEventResult.handled;
+            },
+            child: KeyedSubtree(
+            // The whole pane, so focus can be handed to its FIRST FOCUSABLE
+            // row: several sections open with a plain header (Support,
+            // Appearance), which is not focusable and would leave the request
+            // to fall through to whichever row the traversal happens to pick.
+            key: _paneRowsKey,
+            child: ListView(
+            key: ValueKey(selected.label),
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [
+              // All rows but the last, then the last one keyed - the sentinel
+              // returns focus here when the user comes back UP from the
+              // bottom bar.
+              if (selected.rows().isNotEmpty)
+                ...selected.rows().take(selected.rows().length - 1),
+              if (selected.rows().isNotEmpty)
+                KeyedSubtree(
+                  key: _paneLastRowKey,
+                  child: selected.rows().last,
+                ),
+              // Attribution footer - About only (user report 2026-12-10: it
+              // repeated at the bottom of every pane).
+              if (selected.label == 'About') _settingsFooter(),
+              // Sentinel at the very bottom: DOWN past the last row lands
+              // here, and focus is handed out of the screen (to the Settings
+              // tab) instead of wrapping back to the left rail.
+              _SettingsExitSentinel(
+                onArriveFromInside: () =>
+                    widget.onFocusBottomNav?.call(1),
+                onArriveFromOutside: () =>
+                    _focusNodeUnder(_paneLastRowKey)?.requestFocus(),
+              ),
+            ],
+          ),
+          ),
+        ),
+        ),
+      ],
+    );
+  }
+
+  /// Appearance rows for the TV pane. `_LayoutSection` owns the rows (it is a
+  /// separate StatelessWidget), so [bare] asks it for the rows without the
+  /// accordion header instead of copying them here.
+  List<Widget> _sectionAppearance() => [const _LayoutSection(bare: true)];
+
+  /// The attribution footer. Rendered at the bottom of the accordion today and
+  /// at the bottom of every TV right pane.
+  Widget _settingsFooter() {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      child: Column(
+        children: [
+          Text(
+            'Made with ❤️ by Mangesh Ghodke',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          SizedBox(height: 4),
+          Text(
+            'DreamPlayer',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.outline,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A nested settings block rendered flat: a sub-header plus its rows, no
+  /// chevron, no expand. Used on TV where "collapsed behind a chevron" is the
+  /// expand-then-read hunt the two-pane layout exists to remove. The rows are
+  /// the same list the accordion's ExpansionTile renders, so nothing is
+  /// duplicated.
+  Widget _flatSubSection(String title, List<Widget> rows) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 12, 16, 4),
+          child: Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ),
+        ...rows,
+      ],
+    );
+  }
+
+  /// Selects a rail destination and hands focus to the right pane, so the
+  /// next D-pad press acts on the settings rather than staying on the rail.
+  /// The first [FocusNode] inside the widget identified by [key], or null.
+  ///
+  /// Needed because [Focus.of] only walks ANCESTORS, and the rows we want to
+  /// focus own their Focus node as a descendant (TvTile builds TvFocusWrap
+  /// below itself). [Focus.focusNode] is null unless the caller supplied one
+  /// - the node is owned by the widget's State - so [Focus.of] is resolved
+  /// from a context strictly BELOW the Focus's `_FocusInheritedScope` (the
+  /// scope's own element is not a valid dependent of itself).
+  FocusNode? _focusNodeUnder(GlobalKey key) {
+    final root = key.currentContext;
+    if (root == null) return null;
+    Element? focusElement;
+    void find(Element element) {
+      if (focusElement != null) return;
+      if (element.widget is Focus) {
+        focusElement = element;
+        return;
+      }
+      element.visitChildren(find);
+    }
+
+    find(root as Element);
+    final focus = focusElement;
+    if (focus == null) return null;
+    Element? inner;
+    void findInner(Element element, int depth) {
+      if (inner != null) return;
+      if (depth >= 2) {
+        inner = element;
+        return;
+      }
+      element.visitChildren((c) => findInner(c, depth + 1));
+    }
+
+    findInner(focus, 0);
+    if (inner == null) return null;
+    try {
+      return Focus.of(inner!);
+    } on StateError {
+      return null;
+    }
+  }
+
+  /// Selects a rail destination and hands focus to the right pane's first row,
+  /// so the next D-pad press acts on the settings rather than staying on the
+  /// rail.
+  void _selectCategory(String label) {
+    setState(() => _selectedCategoryLabel = label);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final node = _focusNodeUnder(_paneRowsKey);
+      if (node != null) {
+        node.requestFocus();
+      } else {
+        FocusScope.of(context).nextFocus();
+      }
+    });
+  }
+
+  Future<String> _loadVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return info.version;
+    } on Exception {
+      return 'unknown';
+    }
+  }
+
+  String _formatWhen(DateTime t) {
+    final now = DateTime.now();
+    final diff = now.difference(t);
+    if (diff.inMinutes < 1) return 'just now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
+    if (diff.inDays < 1) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+
+  Future<void> _connectSimkl() async {
+    final client = SimklClient();
+    try {
+      final code = await client.requestPinCode();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => _SimklConnectDialog(client: client, code: code),
+      );
+      await _loadSimkl();
+    } on SimklException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
+  Future<void> _syncSimkl() async {
+    final client = SimklClient();
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final items = await _collectSimklItems();
+      await client.markWatched(items);
+      if (mounted) {
+        setState(() => _simklLastSync = DateTime.now());
+        messenger.showSnackBar(SnackBar(content: Text('Synced ${items.length} item(s) to SIMKL')));
+      }
+    } on SimklException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<List<SimklWatchItem>> _collectSimklItems() async {
+    final keys = await WatchedStore.load();
+    final items = <SimklWatchItem>[];
+    for (final key in keys) {
+      final meta = TmdService.instance.metaFor(key);
+      if (meta == null) continue;
+      final movie = meta.movie;
+      if (movie.id == 0) continue;
+      final parsed = ParsedFileName.parse(key);
+      items.add(
+        SimklWatchItem(
+          tmdbId: movie.id,
+          isTv: movie.kind == TmdKind.tv,
+          season: parsed.isEpisode ? parsed.season : null,
+          episode: parsed.isEpisode ? parsed.episode : null,
+        ),
+      );
+    }
+    return items;
+  }
+
+  List<Widget> _sectionGeneral() =>
+    [
                 ListenableBuilder(
                   listenable: LanguageService.instance,
                   builder: (context, _) => TvTile(
@@ -1479,7 +2088,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       final sub = e.debugTrialExpired
                           ? 'ON - trial expired, gates fire (7-day trial bypassed)'
                           : e.trialActive
-                              ? 'OFF - 7-day trial active, ${e.trialRemaining.inHours}h left'
+                              // Rounded UP: a fresh 168h trial reads "167h
+                              // left" when Duration.inHours truncates the
+                              // in-flight seconds, so the reset made it look
+                              // like nothing happened (user report 2026-12-11).
+                              ? 'OFF - 7-day trial active, ${_hoursLeft(e.trialRemaining)}h left'
                               : 'OFF - no active trial';
                       return SwitchListTile(
                         secondary: const Icon(Icons.event_busy, color: Colors.orange),
@@ -1491,16 +2104,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     },
                   ),
                 ],
-              ],
-            ),
-            const _LayoutSection(),
-            // === Player ===
-            ExpansionTile(
-              leading: const Icon(Icons.play_circle_outline),
-              title: Text(AppLocalizations.of(context).settingsPlayer),
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              children: [
-                if (!isTv)
+              ];
+
+  /// Whole hours left, rounded up: a fresh 7-day trial has 168h minus a few
+  /// seconds, and `Duration.inHours` truncates that to 167 - the debug toggle
+  /// then shows a reset trial as "167h left", which reads as "nothing
+  /// happened" (user report 2026-12-11).
+  int _hoursLeft(Duration remaining) => (remaining.inMinutes + 59) ~/ 60;
+
+List<Widget> _sectionPlayer() => [
+                if (!isTvMode(context))
                   SwitchListTile(
                     secondary: const Icon(Icons.swipe),
                     title: Text(AppLocalizations.of(context).settingsSwipeGestures),
@@ -1514,7 +2127,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (mounted) setState(() => _swipeGestures = value);
                     },
                   ),
-                if (isTv)
+                if (isTvMode(context))
                   SwitchListTile(
                     secondary: const Icon(Icons.mouse_outlined),
                     title: const Text('Mouse pointer (remote D-pad)'),
@@ -1570,20 +2183,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       context: context,
                       builder: (ctx) => AlertDialog(
                         title: const Text('Skip intro / recap / credits'),
-                        content: RadioGroup<SkipMode>(
+                        content: _OptionChooser<SkipMode>(
                           groupValue: _skipMode,
+                          options: [
+                            for (final m in SkipMode.values)
+                              _OptionSpec<SkipMode>(
+                                m,
+                                _skipModeLabel(m),
+                                _skipModeDesc(m),
+                              ),
+                          ],
                           onChanged: (v) => Navigator.pop(ctx, v),
-                          child: _ScrollableRadioList(
-                            children: SkipMode.values
-                                .map((m) => RadioListTile<SkipMode>(
-                                      value: m,
-                                      title: Text(_skipModeLabel(m)),
-                                      subtitle: Text(_skipModeDesc(m),
-                                          style:
-                                              const TextStyle(fontSize: 12)),
-                                    ))
-                                .toList(),
-                          ),
                         ),
                       ),
                     );
@@ -1603,12 +2213,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         context: context,
                         builder: (ctx) => AlertDialog(
                           title: Text(AppLocalizations.of(context).settingsDefaultEngine),
-                          content: RadioGroup<DefaultEngine>(
+                          content: _OptionChooser<DefaultEngine>(
                             groupValue: _defaultEngine,
-                            onChanged: (v) => Navigator.pop(ctx, v),
-                            child: _ScrollableRadioList(
-                              children: DefaultEngine.values.map((e) {
-                                final subtitle = switch (e) {
+                            options: [
+                              for (final e in DefaultEngine.values)
+                                _OptionSpec<DefaultEngine>(e, e.label, switch (e) {
                                   DefaultEngine.auto =>
                                     AppLocalizations.of(context).settingsEngineAutoDesc,
                                   DefaultEngine.media3 =>
@@ -1617,15 +2226,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     AppLocalizations.of(context).settingsEngineMpvDesc,
                                   DefaultEngine.ask =>
                                     AppLocalizations.of(context).settingsEngineAskDesc,
-                                };
-                                return RadioListTile<DefaultEngine>(
-                                  value: e,
-                                  title: Text(e.label),
-                                  subtitle: Text(subtitle,
-                                      style: const TextStyle(fontSize: 12)),
-                                );
-                              }).toList(),
-                            ),
+                                }),
+                            ],
+                            onChanged: (v) => Navigator.pop(ctx, v),
                           ),
                           actions: [
                             TextButton(
@@ -1669,12 +2272,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         context: context,
                         builder: (ctx) => AlertDialog(
                           title: Text(AppLocalizations.of(context).settingsToneMapMode),
-                          content: RadioGroup<ToneMapMode>(
+                          content: _OptionChooser<ToneMapMode>(
                             groupValue: _toneMapMode,
-                            onChanged: (v) => Navigator.pop(ctx, v),
-                            child: _ScrollableRadioList(
-                              children: ToneMapMode.values.map((m) {
-                                final subtitle = switch (m) {
+                            options: [
+                              for (final m in ToneMapMode.values)
+                                _OptionSpec<ToneMapMode>(m, m.label, switch (m) {
                                   ToneMapMode.sdr =>
                                     AppLocalizations.of(context).settingsToneMapSdrDesc,
                                   ToneMapMode.native =>
@@ -1687,15 +2289,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     AppLocalizations.of(context).settingsToneMapHlgDesc,
                                   ToneMapMode.bt2020 =>
                                     AppLocalizations.of(context).settingsToneMapBt2020Desc,
-                                };
-                                return RadioListTile<ToneMapMode>(
-                                  value: m,
-                                  title: Text(m.label),
-                                  subtitle: Text(subtitle,
-                                      style: const TextStyle(fontSize: 12)),
-                                );
-                              }).toList(),
-                            ),
+                                }),
+                            ],
+                            onChanged: (v) => Navigator.pop(ctx, v),
                           ),
                           actions: [
                             TextButton(
@@ -1764,28 +2360,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         builder: (context) => SimpleDialog(
                           title: Text(AppLocalizations.of(context).playerVideoDecoder),
                           children: [
-                            RadioGroup<DecoderMode>(
+                            _OptionChooser<DecoderMode>(
                               groupValue: _decoderMode,
+                              options: [
+                                for (final m in DecoderMode.values)
+                                  if (m != DecoderMode.ffmpegVideo)
+                                    _OptionSpec<DecoderMode>(m, m.label, switch (m) {
+                                      DecoderMode.hw =>
+                                        AppLocalizations.of(context).settingsDecoderHw,
+                                      DecoderMode.sw =>
+                                        AppLocalizations.of(context).settingsDecoderSw,
+                                      _ =>
+                                        AppLocalizations.of(context).settingsDecoderAuto,
+                                    }),
+                              ],
                               onChanged: (v) => Navigator.of(context).pop(v),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (final m in DecoderMode.values)
-                                    if (m != DecoderMode.ffmpegVideo)
-                                    RadioListTile<DecoderMode>(
-                                      value: m,
-                                      title: Text(m.label),
-                                      subtitle: Text(switch (m) {
-                                        DecoderMode.hw =>
-                                          AppLocalizations.of(context).settingsDecoderHw,
-                                        DecoderMode.sw =>
-                                          AppLocalizations.of(context).settingsDecoderSw,
-                                        _ =>
-                                          AppLocalizations.of(context).settingsDecoderAuto,
-                                      }),
-                                    ),
-                                ],
-                              ),
                             ),
                           ],
                         ),
@@ -1793,7 +2382,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (picked != null) {
                         await DecoderModeStore.save(picked);
                         if (mounted) setState(() => _decoderMode = picked);
-                        if (!context.mounted) return;
+                        if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(AppLocalizations.of(context).settingsTakesEffectNextVideo),
@@ -1843,8 +2432,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 if (_badgeEnabled)
                   // The badge list is long and rarely changed, so it is
                   // collapsed behind a chevron instead of always open -- it
-                  // used to push every control below it down the page.
-                  Theme(
+                  // used to push every control below it down the page. On TV
+                  // the chevron is the complaint, so the rows are flattened
+                  // under a sub-header instead.
+                  isTvMode(context)
+                      ? _flatSubSection(
+                          AppLocalizations.of(context).settingsBadgeOptions,
+                          _badgeOptionsRows(),
+                        )
+                      : Theme(
                     data: Theme.of(context).copyWith(
                       dividerColor: Colors.transparent,
                     ),
@@ -1856,108 +2452,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         title: Text(
                           AppLocalizations.of(context).settingsBadgeOptions,
                         ),
-                        children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(40, 8, 16, 4),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Format',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                        _BadgeToggle(
-                          icon: Icons.high_quality,
-                          label: 'HDR',
-                          subtitle: 'DV / HDR10 / HDR10+ / HLG / SDR',
-                          value: _badgeHdr,
-                          onChanged: (v) async {
-                            await BadgePrefs.setHdr(v);
-                            if (mounted) setState(() => _badgeHdr = v);
-                          },
-                        ),
-                        _BadgeToggle(
-                          icon: Icons.audiotrack,
-                          label: 'Audio codec',
-                          subtitle: 'E-AC3 · 5.1 / DTS-HD · 7.1 / AAC …',
-                          value: _badgeAudio,
-                          onChanged: (v) async {
-                            await BadgePrefs.setAudio(v);
-                            if (mounted) setState(() => _badgeAudio = v);
-                          },
-                        ),
-                        _BadgeToggle(
-                          icon: Icons.videocam,
-                          label: 'Video codec',
-                          subtitle: AppLocalizations.of(context).settingsBadgeVideoCodecDesc,
-                          value: _badgeVideoCodec,
-                          onChanged: (v) async {
-                            await BadgePrefs.setVideoCodec(v);
-                            if (mounted) setState(() => _badgeVideoCodec = v);
-                          },
-                        ),
-                        _BadgeToggle(
-                          icon: Icons.aspect_ratio,
-                          label: 'Resolution',
-                          value: _badgeResolution,
-                          onChanged: (v) async {
-                            await BadgePrefs.setResolution(v);
-                            if (mounted) setState(() => _badgeResolution = v);
-                          },
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(40, 8, 16, 4),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              AppLocalizations.of(context).settingsBadgePlayback,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (defaultTargetPlatform == TargetPlatform.android &&
-                            _showMedia3Settings)
-                          _BadgeToggle(
-                            icon: Icons.spatial_audio,
-                            label: 'Spatial audio',
-                            value: _badgeSpatialAudio,
-                            onChanged: (v) async {
-                              await BadgePrefs.setSpatialAudio(v);
-                              if (mounted) setState(() => _badgeSpatialAudio = v);
-                            },
-                          ),
-                        _BadgeToggle(
-                          icon: Icons.sync,
-                          label: AppLocalizations.of(context).settingsBadgeTranscoding,
-                          value: _badgeServerTranscode,
-                          onChanged: (v) async {
-                            await BadgePrefs.setServerTranscode(v);
-                            if (mounted) setState(() => _badgeServerTranscode = v);
-                          },
-                        ),
-                        _BadgeToggle(
-                          icon: Icons.memory,
-                          label: AppLocalizations.of(context).settingsBadgeDecoder,
-                          subtitle: AppLocalizations.of(context).settingsBadgeDecoderDesc,
-                          value: _badgeDecoder,
-                          onChanged: (v) async {
-                            await BadgePrefs.setDecoder(v);
-                            if (mounted) setState(() => _badgeDecoder = v);
-                          },
-                        ),
-                      ],
+                        children: _badgeOptionsRows(),
                     ),
                   ),
                 ),
                 // Added LAST in the Player section so the tiles above keep
                 // their positions (a layout test taps the engine row).
+                // Phone/tablet only: a TV never sleeps the way a phone's
+                // display does, so the row is noise with a remote.
+                if (!isTvMode(context))
                 SwitchListTile(
                   secondary: const Icon(Icons.stay_current_portrait),
                   title: Text(AppLocalizations.of(context).settingsKeepScreenOn),
@@ -1970,20 +2473,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (mounted) setState(() => _keepScreenOn = value);
                   },
                 ),
-              ],
-            ),
-            // === Audio ===
-            // Android has the engine-level audio DSP (downmix, boost, night
-            // mode, HDMI passthrough); iOS has the spatial-audio opt-in.
-            // Gate the ROW, never the section - a blanket platform gate on a
-            // section silently takes every later row with it.
-            if (defaultTargetPlatform == TargetPlatform.android ||
-                defaultTargetPlatform == TargetPlatform.iOS)
-              ExpansionTile(
-                leading: const Icon(Icons.surround_sound),
-                title: Text(AppLocalizations.of(context).settingsAudio),
-                childrenPadding: const EdgeInsets.only(bottom: 8),
-                children: [
+              ];
+
+  List<Widget> _sectionAudio() =>
+    [
                   // === Spatial audio (iOS, premium) ===
                   // Apple's system spatialization is a paid feature: the
                   // switch defaults OFF and turning it on for a free user
@@ -2038,8 +2531,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   // For HDMI receivers that only support plain Dolby Digital
                   // (AC3): everything else (E-AC3/DTS/TrueHD/…) is decoded and
                   // re-encoded to AC3 (Ac3TranscodeSink + libac3enc on Media3;
-                  // af=lavcac3enc + audio-spdif=ac3 on MPV - same idea as Kodi's
-                  // AEEncoderFFmpeg). AC3 sources still pass through untouched.
+                  // af=lavcac3enc + audio-spdif=ac3 on MPV - the same idea as
+                  // a reference FFmpeg encoder). AC3 sources still pass through
+                  // untouched.
                   // Shown on ALL Android devices (not just isTv) because some
                   // HDMI boxes are not detected as TV by isTvMode; the native
                   // side checks HDMI at runtime and falls back to PCM if the
@@ -2079,25 +2573,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           : null,
                     ),
                   if (defaultTargetPlatform == TargetPlatform.android)
-                    ExpansionTile(
+                    isTvMode(context)
+                        ? _flatSubSection(
+                            'AC-3 Volume Amplification & Channels',
+                            _ac3VolumeBody(),
+                          )
+                        : ExpansionTile(
                       leading: const Icon(Icons.tune),
                       title: const Text('AC-3 Volume Amplification & Channels'),
                       subtitle: Text(_ac3Volume.summaryLabel()),
                       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      children: [
-                        Ac3VolumeControls(
-                          config: _ac3Volume,
-                          transcodeAllFormats:
-                              _audioTranscodeAc3 && _audioTranscodeAllFormats,
-                          statusNote: _audioTranscodeAc3
-                              ? null
-                              : 'Enable "Transcode audio to AC3" above for these gains to take effect.',
-                          onChanged: (next) async {
-                            setState(() => _ac3Volume = next);
-                            await Ac3VolumeStore.save(next);
-                          },
-                        ),
-                      ],
+                      children: _ac3VolumeBody(),
                     ),
                   // === Volume Boost / Night Mode (both engines) ===
                   // MPV only: an mpv engine property. Defaults off so the two
@@ -2184,14 +2670,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (mounted) setState(() => _passthrough = value);
                       },
                     ),
-                ],
-              ),
-            // === Subtitles ===
-            ExpansionTile(
-              leading: const Icon(Icons.subtitles),
-              title: Text(AppLocalizations.of(context).settingsSubtitles),
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              children: [
+                ];
+
+  List<Widget> _sectionSubtitles() =>
+    [
                 TvTile(
                   leading: const Icon(Icons.subtitles),
                   title: Text(AppLocalizations.of(context).settingsOpensubtitles),
@@ -2215,13 +2697,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TvTile(
                   leading: const Icon(Icons.closed_caption),
                   title: Text(AppLocalizations.of(context).settingsSubReadingLang),
-                  subtitle: Text(displayNameForNovaCode(_readingLang)),
+                  subtitle: Text(displayNameForIso6392(_readingLang)),
                   onTap: () => _pickLanguage(isReading: true),
                 ),
                 TvTile(
                   leading: const Icon(Icons.download),
                   title: Text(AppLocalizations.of(context).settingsSubDownloadLang),
-                  subtitle: Text(displayNameForNovaCode(_downloadLang)),
+                  subtitle: Text(displayNameForIso6392(_downloadLang)),
                   onTap: () async {
                     if (!await _settingsGate()) return;
                     if (!mounted) return;
@@ -2246,14 +2728,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (mounted) setState(() => _autoFetchSubs = v);
                   },
                 ),
-              ],
-            ),
-            // === Metadata ===
-            ExpansionTile(
-              leading: const Icon(Icons.movie),
-              title: Text(AppLocalizations.of(context).settingsMetadata),
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              children: [
+              ];
+
+  List<Widget> _sectionMetadata() =>
+    [
                  // Check metadata before playback (Discord request 2026-11-30):
                  // OFF = tapping a video file plays it directly, skipping the
                  // online metadata lookup (poster/title/details page).
@@ -2402,16 +2880,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                    ),
                    onTap: _editIntroDbKey,
                  ),
-               ],
+               ];
 
-            ),
-            // === SIMKL ===
-            if (simklClientId.isNotEmpty)
-              ExpansionTile(
-                leading: const Icon(Icons.sync),
-                title: const Text('SIMKL'),
-                childrenPadding: const EdgeInsets.only(bottom: 8),
-                children: [
+  List<Widget> _sectionSimkl() =>
+    [
                   if (_simklConnected) ...[
                     TvTile(
                       leading: const Icon(Icons.sync),
@@ -2444,14 +2916,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       subtitle: Text(AppLocalizations.of(context).settingsSimklSyncDesc),
                       onTap: _connectSimkl,
                     ),
-                ],
-              ),
-            // === About ===
-            ExpansionTile(
-              leading: const Icon(Icons.info_outline),
-              title: Text(AppLocalizations.of(context).settingsAbout),
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              children: [
+                ];
+
+  List<Widget> _sectionAbout() =>
+    [
                 TvTile(
                   leading: const Icon(Icons.memory),
                   title: Text(AppLocalizations.of(context).settingsEngine),
@@ -2538,19 +3006,294 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Uri.parse('https://discord.gg/sAnXAAA8R'),
                   ),
                 ),
-              ],
-            ),
-            Divider(color: Theme.of(context).dividerColor),
+              ];
+
+  List<Widget> _sectionPremium() => [
+
+              ListenableBuilder(
+                // Keyed: the whole section is conditional on
+                // effectivePaywallEnabled, so without a key its insertion at
+                // the top of the list shifts the ExpansionTile states below it
+                // (toggling the debug free-user switch retracted General and
+                // opened Player - user report 2026-12-11).
+                key: const ValueKey('settings_premium_row'),
+                listenable: Entitlements.instance,
+                builder: (context, _) {
+                  final e = Entitlements.instance;
+                  final entitled = e.isEntitled;
+                  // While the store has not answered yet, we do NOT know
+                  // whether the customer is subscribed - saying "Unlock"
+                  // would be a lie that shows up as a paywall for someone
+                  // who has been paying for months (the first StoreKit
+                  // query after an update took 3.5s on the iPad). Show
+                  // "Checking…" until the answer (or the cached
+                  // entitlement from this install) arrives. The window is
+                  // bounded, so the Unlock button always comes back.
+                  final checking = e.entitlementChecking;
+                  // Lifetime users: button vanishes entirely.
+                  final showButton = !checking && (!entitled || e.trialActive);
+                  final unlockButton = TextButton(
+                    onPressed: () => showPaywall(context),
+                    style: TextButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: const Text(
+                      'Unlock',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  );
+                  return ListTile(
+                    leading: Icon(
+                      Icons.workspace_premium,
+                      color: entitled ? Theme.of(context).colorScheme.primary : null,
+                    ),
+                    title: const Text('DreamPlayer Premium'),
+                    subtitle: Text(
+                      checking
+                          ? 'Checking your purchase…'
+                          : entitled
+                              ? 'Thank you for supporting DreamPlayer'
+                              : 'Unlock all premium features',
+                    ),
+                    // The state lives HERE, in the Premium section - as the
+                    // green pill, not as a second badge on the rail (user
+                    // request 2026-12-12: the rail row repeated what the pane
+                    // already says). A trial keeps the Unlock button beside
+                    // its pill, because that is the upgrade action.
+                    trailing: checking
+                        ? const Icon(Icons.hourglass_empty, size: 16)
+                        : entitled
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _premiumStatePill(
+                                      e.trialActive ? 'Trial' : 'Active'),
+                                  if (showButton) ...[
+                                    const SizedBox(width: 8),
+                                    unlockButton,
+                                  ],
+                                ],
+                              )
+                            : unlockButton,
+                  );
+                },
+              ),
+              Divider(
+                key: const ValueKey('settings_premium_divider'),
+                color: Theme.of(context).dividerColor,
+              ),
+              // Restore Purchases lives INSIDE Premium now: on iOS the rail
+              // has a single Premium destination (no separate Restore
+              // destination), so both the Premium row AND its recovery action
+              // are reachable from one tap. On phones/tablets the accordion
+              // still renders Premium at the top followed by Restore here,
+              // so nothing moves for them - only the rail shape changes.
+              ListTile(
+                key: const ValueKey('settings_restore_row'),
+                leading: const Icon(Icons.restore),
+                title: const Text('Restore Purchases'),
+                subtitle: const Text('Restore or view subscription'),
+                onTap: () => showPaywall(context, closeOnEntitlement: false),
+              ),
+            ];
+
+  List<Widget> _sectionSupport() => [
+
+              Padding(
+                key: const ValueKey('settings_support_header'),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: Text(
+                  'Support',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              for (final option in supportOptions)
+                TvTile(
+                  key: ValueKey('settings_support_${option.title}'),
+                  leading: Icon(option.icon),
+                  title: Text(option.title),
+                  subtitle: Text(option.subtitle),
+                  trailing: const Icon(Icons.open_in_new, size: 18),
+                  onTap: () async {
+                    try {
+                      await openSupportUrl(option.url);
+                    } on PlatformException {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(AppLocalizations.of(context).settingsCouldNotOpenLink),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                ),
+              Divider(
+                key: const ValueKey('settings_support_divider'),
+                color: Theme.of(context).dividerColor,
+              ),
+  ];
+
+  List<Widget> _sectionHelp() => [
             // === FAQ ===
             // Collapsed by default: five long answers sat below every other
-            // section and pushed the footer off the bottom of the screen.
-            Theme(
+            // section and pushed the footer off the bottom of the screen. On
+            // TV the answers themselves are flattened under a sub-header -
+            // a chevron in front of the content is the complaint.
+            isTvMode(context)
+                ? _flatSubSection('FAQ', _faqTiles())
+                : Theme(
+              // Keyed: an ExpansionTile must not lose its open/closed state
+              // when the paywall rows appear or disappear around it.
+              key: const ValueKey('settings_faq'),
               data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
                 leading: const Icon(Icons.help_outline),
                 title: const Text('FAQ'),
                 childrenPadding: const EdgeInsets.only(bottom: 8),
-                children: [
+                children: _faqTiles(),
+              ),
+            ),
+            // "App crashed?" - both platforms: hands the debug logs the app
+            // already writes (plus a fresh logcat dump on Android, the only
+            // log that carries native crashes) out to support via the in-app
+            // report form or the share sheet (mailto: cannot carry
+            // attachments).
+            if (CrashReportNote.isSupported)
+              const CrashReportNote(key: ValueKey('settings_crash_note')),
+  ];
+
+  List<Widget> _badgeOptionsRows() => [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(40, 8, 16, 4),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Format',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        _BadgeToggle(
+                          icon: Icons.high_quality,
+                          label: 'HDR',
+                          subtitle: 'DV / HDR10 / HDR10+ / HLG / SDR',
+                          value: _badgeHdr,
+                          onChanged: (v) async {
+                            await BadgePrefs.setHdr(v);
+                            if (mounted) setState(() => _badgeHdr = v);
+                          },
+                        ),
+                        _BadgeToggle(
+                          icon: Icons.audiotrack,
+                          label: 'Audio codec',
+                          subtitle: 'E-AC3 · 5.1 / DTS-HD · 7.1 / AAC …',
+                          value: _badgeAudio,
+                          onChanged: (v) async {
+                            await BadgePrefs.setAudio(v);
+                            if (mounted) setState(() => _badgeAudio = v);
+                          },
+                        ),
+                        _BadgeToggle(
+                          icon: Icons.videocam,
+                          label: 'Video codec',
+                          subtitle: AppLocalizations.of(context).settingsBadgeVideoCodecDesc,
+                          value: _badgeVideoCodec,
+                          onChanged: (v) async {
+                            await BadgePrefs.setVideoCodec(v);
+                            if (mounted) setState(() => _badgeVideoCodec = v);
+                          },
+                        ),
+                        _BadgeToggle(
+                          icon: Icons.aspect_ratio,
+                          label: 'Resolution',
+                          value: _badgeResolution,
+                          onChanged: (v) async {
+                            await BadgePrefs.setResolution(v);
+                            if (mounted) setState(() => _badgeResolution = v);
+                          },
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(40, 8, 16, 4),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              AppLocalizations.of(context).settingsBadgePlayback,
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (defaultTargetPlatform == TargetPlatform.android &&
+                            _showMedia3Settings)
+                          _BadgeToggle(
+                            icon: Icons.spatial_audio,
+                            label: 'Spatial audio',
+                            value: _badgeSpatialAudio,
+                            onChanged: (v) async {
+                              await BadgePrefs.setSpatialAudio(v);
+                              if (mounted) setState(() => _badgeSpatialAudio = v);
+                            },
+                          ),
+                        _BadgeToggle(
+                          icon: Icons.sync,
+                          label: AppLocalizations.of(context).settingsBadgeTranscoding,
+                          value: _badgeServerTranscode,
+                          onChanged: (v) async {
+                            await BadgePrefs.setServerTranscode(v);
+                            if (mounted) setState(() => _badgeServerTranscode = v);
+                          },
+                        ),
+                        _BadgeToggle(
+                          icon: Icons.memory,
+                          label: AppLocalizations.of(context).settingsBadgeDecoder,
+                          subtitle: AppLocalizations.of(context).settingsBadgeDecoderDesc,
+                          value: _badgeDecoder,
+                          onChanged: (v) async {
+                            await BadgePrefs.setDecoder(v);
+                            if (mounted) setState(() => _badgeDecoder = v);
+                          },
+                        ),
+                      ];
+
+  List<Widget> _ac3VolumeBody() =>
+    [
+      // Left inset of the section's leading-icon column + its gap (56 dp), so
+      // the channel labels line up with the SwitchListTile titles around them
+      // - flush left they read as a different column (user report 2026-12-10).
+      Padding(
+        padding: const EdgeInsets.only(left: 56),
+        child: Ac3VolumeControls(
+          config: _ac3Volume,
+          transcodeAllFormats:
+              _audioTranscodeAc3 && _audioTranscodeAllFormats,
+          statusNote: _audioTranscodeAc3
+              ? null
+              : 'Enable "Transcode audio to AC3" above for these gains to take effect.',
+          onChanged: (next) async {
+            setState(() => _ac3Volume = next);
+            await Ac3VolumeStore.save(next);
+          },
+        ),
+      ),
+    ];
+
+  List<Widget> _faqTiles() => [
                 if (defaultTargetPlatform == TargetPlatform.android)
                   _FaqTile(
                     icon: Icons.play_circle_outline,
@@ -2615,129 +3358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       'configured and show one combined result list, so a title '
                       'that is only on TheTVDB will still turn up.',
                 ),
-                ],
-              ),
-            ),
-            // "App crashed?" - both platforms: hands the debug logs the app
-            // already writes (plus a fresh logcat dump on Android, the only
-            // log that carries native crashes) out to support via the in-app
-            // report form or the share sheet (mailto: cannot carry
-            // attachments).
-            if (CrashReportNote.isSupported) const CrashReportNote(),
-            // Restore Purchases - always visible when paywall is effective.
-            // Opens the paywall sheet so the user can see which product is
-            // active and explicitly tap Restore there.
-            if (Entitlements.instance.effectivePaywallEnabled) ...[
-              ListTile(
-                leading: const Icon(Icons.restore),
-                title: const Text('Restore Purchases'),
-                subtitle: const Text('Restore or view subscription'),
-                // The sheet must stay open: the customer opened it on
-                // purpose to use the Restore button. A sheet that closes
-                // itself because the entitlement is already there leaves
-                // them with nothing to tap (iPad log, build 67).
-                onTap: () => showPaywall(context, closeOnEntitlement: false),
-              ),
-              Divider(color: Theme.of(context).dividerColor),
-            ],
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: Column(
-                children: [
-                  Text(
-                    'Made with ❤️ by Mangesh Ghodke',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    'DreamPlayer',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          ),
-          ),
-      ),
-    );
-  }
-
-  Future<String> _loadVersion() async {
-    try {
-      final info = await PackageInfo.fromPlatform();
-      return info.version;
-    } on Exception {
-      return 'unknown';
-    }
-  }
-
-  String _formatWhen(DateTime t) {
-    final now = DateTime.now();
-    final diff = now.difference(t);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
-    if (diff.inDays < 1) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
-  }
-
-  Future<void> _connectSimkl() async {
-    final client = SimklClient();
-    try {
-      final code = await client.requestPinCode();
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => _SimklConnectDialog(client: client, code: code),
-      );
-      await _loadSimkl();
-    } on SimklException catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
-      }
-    }
-  }
-
-  Future<void> _syncSimkl() async {
-    final client = SimklClient();
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final items = await _collectSimklItems();
-      await client.markWatched(items);
-      if (mounted) {
-        setState(() => _simklLastSync = DateTime.now());
-        messenger.showSnackBar(SnackBar(content: Text('Synced ${items.length} item(s) to SIMKL')));
-      }
-    } on SimklException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.message)));
-    }
-  }
-
-  Future<List<SimklWatchItem>> _collectSimklItems() async {
-    final keys = await WatchedStore.load();
-    final items = <SimklWatchItem>[];
-    for (final key in keys) {
-      final meta = TmdService.instance.metaFor(key);
-      if (meta == null) continue;
-      final movie = meta.movie;
-      if (movie.id == 0) continue;
-      final parsed = ParsedFileName.parse(key);
-      items.add(
-        SimklWatchItem(
-          tmdbId: movie.id,
-          isTv: movie.kind == TmdKind.tv,
-          season: parsed.isEpisode ? parsed.season : null,
-          episode: parsed.isEpisode ? parsed.episode : null,
-        ),
-      );
-    }
-    return items;
-  }
+                ];
 }
 
 /// Device-flow dialog: shows the user code + activation URL and polls in the
@@ -2915,7 +3536,12 @@ Future<bool> settingsGate(BuildContext context) async {
 /// Library layout preferences (issue #34, item 6): how dense the home grids
 /// are, and how many cards per row.
 class _LayoutSection extends StatelessWidget {
-  const _LayoutSection();
+  /// [bare] renders only the section's rows, without the accordion header -
+  /// the TV two-pane layout uses it as the right pane's body so the rows stay
+  /// shared between the two layouts instead of being copied.
+  const _LayoutSection({this.bare = false, super.key});
+
+  final bool bare;
 
   static String _modeLabel(LibraryViewMode m) => switch (m) {
         LibraryViewMode.poster => 'Poster',
@@ -3114,18 +3740,7 @@ class _LayoutSection extends StatelessWidget {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // Material 3's ExpansionTile paints its bottom divider from the ambient
-    // dividerColor, which left a stray rule under this section. The section
-    // header and the surrounding spacing already separate it, so drop it.
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-      leading: const Icon(Icons.palette_outlined),
-      title: const Text('Appearance'),
-      childrenPadding: const EdgeInsets.only(bottom: 8),
-      children: [
+  List<Widget> _layoutRows() => [
         ListenableBuilder(
           listenable: Listenable.merge([
             LayoutStore.instance,
@@ -3242,7 +3857,25 @@ class _LayoutSection extends StatelessWidget {
             );
           },
         ),
-      ],
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    // Material 3's ExpansionTile paints its bottom divider from the ambient
+    // dividerColor, which left a stray rule under this section. The section
+    // header and the surrounding spacing already separate it, so drop it.
+    if (bare) {
+      // TV two-pane: the rows alone, no accordion header, so the Appearance
+      // settings sit in the right pane like every other section's.
+      return Column(children: _layoutRows());
+    }
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+      leading: const Icon(Icons.palette_outlined),
+      title: const Text('Appearance'),
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      children: _layoutRows(),
       ),
     );
   }
@@ -3356,42 +3989,6 @@ class _FontPickerSheetState extends State<_FontPickerSheet> {
     );
   }
 }
-
-/// Scrollable body for an option dialog's radio list.
-///
-/// A plain `Column(mainAxisSize: MainAxisSize.min)` is unbounded inside an
-/// `AlertDialog`. Four `RadioListTile`s that each carry a title *and* a
-/// description are around 410 px, but a landscape phone only gives the dialog
-/// roughly 230 px -- so it overflowed the bottom (148 px on a 2400x1080
-/// viewport, and still 28 px in portrait, which is why this was easy to miss).
-///
-/// The height cap also stops the dialog stretching edge-to-edge on a tablet,
-/// while leaving short lists completely untouched.
-///
-/// Note this only applies to `AlertDialog`. The decoder chooser uses
-/// `SimpleDialog`, which already scrolls its own children.
-class _ScrollableRadioList extends StatelessWidget {
-  const _ScrollableRadioList({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    // Plain scroll view, deliberately WITHOUT a ConstrainedBox height cap.
-    // Capping the child instead makes the Column overflow its own constraint
-    // (a Column that wants 292 px inside a 180 px box still overflows) rather
-    // than growing and scrolling. The scroll view is already bounded by the
-    // AlertDialog's Flexible, so it just needs room to be taller than the
-    // viewport and scroll within it.
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: children,
-      ),
-    );
-  }
-}
-
 
 /// A single box divided into equal cells - one per metadata provider.
 ///

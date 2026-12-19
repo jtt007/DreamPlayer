@@ -178,8 +178,8 @@ class TvFocusWrapState extends State<TvFocusWrap> {
         builder: (context) {
           final focused = Focus.of(context).hasFocus;
           final primary = Theme.of(context).colorScheme.primary;
-          // No focus RING (user decision 2026-11-30, matching Nova / Just
-          // Player / mpv-android): scale-up + soft tint only, no border/glow.
+          // No focus RING (user decision 2026-11-30, matching the usual TV
+          // behaviour): scale-up + soft tint only, no border/glow.
           return AnimatedScale(
             scale: focused ? 1.05 : 1.0,
             duration: const Duration(milliseconds: 150),
@@ -192,7 +192,14 @@ class TvFocusWrapState extends State<TvFocusWrap> {
                     ? primary.withValues(alpha: 0.3)
                     : Colors.transparent,
               ),
-              child: widget.child,
+              // A transparent Material gives the ListTile its own ink
+              // surface. Without it the AnimatedContainer's background hides
+              // the ListTile's ink splashes and Flutter throws a debug
+              // assertion the moment a row is focused.
+              child: Material(
+                type: MaterialType.transparency,
+                child: widget.child,
+              ),
             ),
           );
         },

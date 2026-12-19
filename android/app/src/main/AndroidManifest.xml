@@ -6,6 +6,11 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32"/>
+    <!-- MediaStore image inserts on pre-Q (API < 29) need write access to
+         public storage; scoped storage handles Q+. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
     <!-- Background playback: foreground media service + notification controls -->
@@ -32,6 +37,15 @@
         android:usesCleartextTraffic="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
+        <!-- OpenGL/Skia instead of Impeller/Vulkan: this device's vendor
+             Vulkan driver closes a file descriptor it does not own inside
+             QueuePresentKHR, and Android's fdsan turns that driver bug into a
+             fatal process abort (2026-12-09). Video decoding is unaffected -
+             it renders on a native SurfaceView, not on the Flutter renderer.
+             Pinned by test/impeller_gpu_crash_test.dart before removing. -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

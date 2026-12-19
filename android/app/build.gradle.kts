@@ -100,7 +100,7 @@ android {
         //
         // Last published: v0.5.6 -> 46. Next release must exceed the previous
         // tag's versionCode or release.yml fails the build.
-        versionCode = 54
+        versionCode = 55
         versionName = flutter.versionName
     }
 
@@ -161,6 +161,12 @@ dependencies {
     // SAF DocumentFile wrapper used to browse folders picked via
     // ACTION_OPEN_DOCUMENT_TREE (SD cards, USB drives, cloud providers).
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // ServiceWorkerControllerCompat for the in-app browser: Service Worker
+    // requests bypass WebViewClient.shouldInterceptRequest entirely, so the
+    // matcher needs its own hook or a page's ads sail straight through. Its
+    // minSdk is 21 - below this app's floor of 24 - so no device is dropped by
+    // it (the reason the ad-block matcher itself is hand-written).
+    implementation("androidx.webkit:webkit:1.12.1")
     // EncryptedSharedPreferences (Android Keystore-backed) for WebDAV server
     // passwords: server metadata stays in plain SharedPreferences, secrets go
     // in an AES-256-GCM encrypted prefs file so a backup or file dump of the
@@ -173,7 +179,7 @@ dependencies {
     // SubtitleFormats format-sniffing tests (issue #44). JUnit only -- the
     // logic under test is pure and needs no Android runtime.
     testImplementation("junit:junit:4.13.2")
-    // SMB2/3 client (jcifs-ng) - Nova and CX File Explorer's SMB library;
+    // SMB2/3 client (jcifs-ng) - the SMB library used by file explorers;
     // measured ~75 MB/s on the real NAS vs ~4-6 MB/s for smbj.
     // jcifs-ng 2.1.10's ASN.1 SPNEGO parsing requires BouncyCastle 1.78+
     // (BC <1.77 has a broken DLApplicationSpecific cast that crashes share

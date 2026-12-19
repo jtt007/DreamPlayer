@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/video_item.dart';
 import '../utils/codec_info.dart' show languageName;
+import '../utils/stream_quality.dart';
 
 /// A saved (or discovered) Jellyfin / Emby server.
 class JellyfinServer {
@@ -22,6 +23,7 @@ class JellyfinServer {
     this.allowSelfSigned = false,
     this.autoDiscovered = false,
     this.altUrl,
+    this.extraHeaders = const {},
   });
 
   final String name;
@@ -42,6 +44,11 @@ class JellyfinServer {
 
   /// True when this came from mDNS discovery (not persisted).
   final bool autoDiscovered;
+
+  /// Extra headers sent on every request to this server (quick win #23), e.g.
+  /// `CF-Access-Client-Id` for Jellyfin behind Cloudflare Zero Trust or a
+  /// reverse proxy with its own token auth. Parsed from the server dialog.
+  final Map<String, String> extraHeaders;
 
   bool get isAuthenticated => token != null && token!.isNotEmpty && userId != null;
 
@@ -64,6 +71,7 @@ class JellyfinServer {
     bool? allowSelfSigned,
     bool? autoDiscovered,
     Object? altUrl = _unset,
+    Map<String, String>? extraHeaders,
   }) {
     return JellyfinServer(
       name: name ?? this.name,
@@ -74,6 +82,7 @@ class JellyfinServer {
       allowSelfSigned: allowSelfSigned ?? this.allowSelfSigned,
       autoDiscovered: autoDiscovered ?? this.autoDiscovered,
       altUrl: identical(altUrl, _unset) ? this.altUrl : altUrl as String?,
+      extraHeaders: extraHeaders ?? this.extraHeaders,
     );
   }
 
@@ -85,6 +94,7 @@ class JellyfinServer {
         'userId': userId,
         'allowSelfSigned': allowSelfSigned,
         'altUrl': altUrl,
+        'extraHeaders': extraHeaders,
       };
 
   factory JellyfinServer.fromJson(Map<String, dynamic> json) {
@@ -96,6 +106,10 @@ class JellyfinServer {
       userId: json['userId'] as String?,
       allowSelfSigned: (json['allowSelfSigned'] as bool?) ?? false,
       altUrl: json['altUrl'] as String?,
+      extraHeaders: (json['extraHeaders'] as Map?)?.map(
+            (k, v) => MapEntry(k.toString(), v.toString()),
+          ) ??
+          const {},
     );
   }
 }
@@ -253,7 +267,7 @@ class JellyfinItem {
   final int? playbackPositionTicks;
 
   /// `ImageTags` map (e.g. `Primary`, `Logo`, `Thumb`) - used to build
-  /// server artwork URLs (Infuse-style library cards).
+  /// server artwork URLs (library cards).
   final Map<String, String> imageTags;
 
   /// `BackdropImageTags` list - 16:9 artwork for library tiles.
@@ -582,6 +596,7 @@ class JellyfinClient {
     String url, {
     required bool allowSelfSigned,
     Map<String, String>? headers,
+    Map<String, String>? extraHeaders,
     int timeoutSeconds = 15,
   }) async {
     final client = _httpClient(allowSelfSigned: allowSelfSigned);
@@ -589,6 +604,9 @@ class JellyfinClient {
       final req = await client
           .getUrl(Uri.parse(url))
           .timeout(Duration(seconds: timeoutSeconds));
+      // Per-server custom headers go first, so the explicit per-call headers
+      // (auth, tokens) always win.
+      extraHeaders?.forEach((k, v) => req.headers.set(k, v));
       headers?.forEach((k, v) => req.headers.set(k, v));
       final res = await req.close().timeout(Duration(seconds: timeoutSeconds));
       final body = await res.transform(utf8.decoder).join();
@@ -616,12 +634,14 @@ class JellyfinClient {
     String url, {
     required bool allowSelfSigned,
     Map<String, String>? headers,
+    Map<String, String>? extraHeaders,
     int timeoutSeconds = 15,
   }) async {
     final decoded = await _getJsonRaw(
       url,
       allowSelfSigned: allowSelfSigned,
       headers: headers,
+      extraHeaders: extraHeaders,
       timeoutSeconds: timeoutSeconds,
     );
     return decoded as Map<String, dynamic>;
@@ -632,6 +652,7 @@ class JellyfinClient {
     required bool allowSelfSigned,
     Map<String, String>? headers,
     Map<String, dynamic>? body,
+    Map<String, String>? extraHeaders,
     int timeoutSeconds = 15,
   }) async {
     final client = _httpClient(allowSelfSigned: allowSelfSigned);
@@ -639,6 +660,9 @@ class JellyfinClient {
       final req = await client
           .postUrl(Uri.parse(url))
           .timeout(Duration(seconds: timeoutSeconds));
+      // Per-server custom headers go first, so the explicit per-call headers
+      // (auth, tokens) always win.
+      extraHeaders?.forEach((k, v) => req.headers.set(k, v));
       headers?.forEach((k, v) => req.headers.set(k, v));
       if (body != null) {
         req.headers.contentType = ContentType.json;
@@ -668,12 +692,13 @@ class JellyfinClient {
   }
 
   /// GET /System/Info/Public - works without authentication.
-  Future<JellyfinConnectionInfo> testConnection(String rawUrl, {bool allowSelfSigned = false}) async {
+  Future<JellyfinConnectionInfo> testConnection(String rawUrl, {bool allowSelfSigned = false, Map<String, String> extraHeaders = const {}}) async {
     final url = normalizeUrl(rawUrl);
     if (url.isEmpty) {
       throw const JellyfinException('Enter a server URL.');
     }
-    final json = await _getJson('$url/System/Info/Public', allowSelfSigned: allowSelfSigned);
+    final json = await _getJson('$url/System/Info/Public',
+        allowSelfSigned: allowSelfSigned, extraHeaders: extraHeaders);
     final serverName = json['ServerName'] as String? ?? json['LocalAddress'] as String? ?? url;
     return JellyfinConnectionInfo(
       serverName: serverName,
@@ -694,6 +719,7 @@ class JellyfinClient {
     final json = await _postJson(
       '${server.url}/Users/AuthenticateByName',
       allowSelfSigned: server.allowSelfSigned,
+      extraHeaders: server.extraHeaders,
       headers: {
         // Standard `Authorization: MediaBrowser ...` - supported by Jellyfin
         // core since **10.8**, so one code path covers every version.
@@ -741,6 +767,7 @@ class JellyfinClient {
     final json = await _getJson(
       '${server.url}/Users/$userId/Views?ApiKey=${server.token}',
       allowSelfSigned: server.allowSelfSigned,
+      extraHeaders: server.extraHeaders,
     );
     return _itemsFromJson(json);
   }
@@ -757,7 +784,9 @@ class JellyfinClient {
             'MediaSources,Width,Height,IndexNumber,ParentIndexNumber,Chapters',
       },
     );
-    final json = await _getJson(uri.toString(), allowSelfSigned: server.allowSelfSigned);
+    final json = await _getJson(uri.toString(),
+          allowSelfSigned: server.allowSelfSigned,
+          extraHeaders: server.extraHeaders);
     return _itemsFromJson(json);
   }
 
@@ -771,7 +800,9 @@ class JellyfinClient {
         'Fields': 'MediaSources,Width,Height,Chapters',
       },
     );
-    final json = await _getJson(uri.toString(), allowSelfSigned: server.allowSelfSigned);
+    final json = await _getJson(uri.toString(),
+          allowSelfSigned: server.allowSelfSigned,
+          extraHeaders: server.extraHeaders);
     return JellyfinItem.fromJson(json);
   }
 
@@ -927,7 +958,9 @@ class JellyfinClient {
             'Overview,Genres,ProductionYear,CommunityRating,RunTimeTicks,OfficialRating',
       },
     );
-    final json = await _getJson(uri.toString(), allowSelfSigned: server.allowSelfSigned);
+    final json = await _getJson(uri.toString(),
+          allowSelfSigned: server.allowSelfSigned,
+          extraHeaders: server.extraHeaders);
     return JellyfinItemInfo.fromApi(
       json,
       serverUrl: server.url,
@@ -951,6 +984,7 @@ class JellyfinClient {
       final decoded = await _getJsonRaw(
         uri.toString(),
         allowSelfSigned: server.allowSelfSigned,
+        extraHeaders: server.extraHeaders,
       );
       if (decoded is List) {
         return decoded.whereType<Map<String, dynamic>>().toList();
@@ -1059,6 +1093,12 @@ class JellyfinClient {
       uri: streamUrl(server, item),
       resumeKey: resumeKey(server, item),
       duration: item.duration,
+      // Structured season/episode numbers: a Jellyfin item's title IS the
+      // episode name, so the name has no SxxEyy to parse. Without these the
+      // player label and the season skip-segment prefetch both fall back to
+      // a name that cannot yield a number (issue #75).
+      seasonNumber: item.parentIndexNumber,
+      episodeNumber: item.indexNumber,
       resolution: item.resolution,
       allowSelfSigned: server.allowSelfSigned,
       jellyfinServerId: server.urlHost,
@@ -1087,14 +1127,17 @@ class JellyfinClient {
   /// H.264 + a broadly-supported audio codec in an HLS live playlist, so files
   /// whose codecs the device can't decode natively still play. Hitting
   /// `master.m3u8` directly starts the transcode job - no PlaybackInfo round
-  /// trip needed. [maxBitrateBps] caps the output quality; [devId] tags the
+  /// trip needed. [maxBitrateBps] caps the output quality; [heightPx] caps the
+  /// output height (quality-picker tiers, quick win #7); [devId] tags the
   /// server-side job so [stopActiveEncoding] can find it later.
   String transcodeUrl(
     JellyfinServer server,
     JellyfinItem item, {
     required String devId,
-    int maxBitrateBps = defaultTranscodeBitrateBps,
+    int? maxBitrateBps,
+    int? heightPx,
   }) {
+    final bitrate = maxBitrateBps ?? defaultTranscodeBitrateBps;
     final uri = Uri.parse('${server.url}/Videos/${item.id}/master.m3u8')
         .replace(queryParameters: {
       'MediaSourceId': item.mediaSourceId ?? item.id,
@@ -1103,10 +1146,11 @@ class JellyfinClient {
       // AAC first; AC3/EAC3 kept for receivers that accept them without a
       // full re-encode on the audio leg.
       'AudioCodec': 'aac,ac3,eac3,mp3',
-      'VideoBitrate': '$maxBitrateBps',
-      'MaxStreamingBitrate': '$maxBitrateBps',
+      'VideoBitrate': '$bitrate',
+      'MaxStreamingBitrate': '$bitrate',
       'TranscodeReasons': 'CodecNotSupported',
       'ApiKey': server.token ?? '',
+      if (heightPx != null && heightPx > 0) 'Height': '$heightPx',
     });
     return uri.toString();
   }
@@ -1128,7 +1172,7 @@ class JellyfinClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Media-server sync (Infuse-style): resume position and watched state are
+  // Media-server sync: resume position and watched state are
   // kept on the SERVER via the Sessions + PlayedItems APIs, so every device
   // signed into the same account sees the same progress. All calls are
   // best-effort - a sync failure must never break playback.
@@ -1144,6 +1188,7 @@ class JellyfinClient {
     String url, {
     required bool allowSelfSigned,
     Map<String, String>? headers,
+    Map<String, String>? extraHeaders,
     int timeoutSeconds = 10,
   }) async {
     final client = _httpClient(allowSelfSigned: allowSelfSigned);
@@ -1151,6 +1196,7 @@ class JellyfinClient {
       final req = await client
           .deleteUrl(Uri.parse(url))
           .timeout(Duration(seconds: timeoutSeconds));
+      extraHeaders?.forEach((k, v) => req.headers.set(k, v));
       headers?.forEach((k, v) => req.headers.set(k, v));
       final res = await req.close().timeout(Duration(seconds: timeoutSeconds));
       await res.drain<void>();
@@ -1184,6 +1230,7 @@ class JellyfinClient {
         '${server.url}/Sessions/Capabilities/Full?ApiKey=${server.token}',
         allowSelfSigned: server.allowSelfSigned,
         headers: {'X-Emby-Authorization': await _authHeaderFor(server)},
+        extraHeaders: server.extraHeaders,
         body: {
           'PlayableMediaTypes': ['Video', 'Audio'],
           'SupportsMediaControl': true,
@@ -1210,6 +1257,7 @@ class JellyfinClient {
         '${server.url}/Sessions/Playing?ApiKey=${server.token}',
         allowSelfSigned: server.allowSelfSigned,
         headers: {'X-Emby-Authorization': await _authHeaderFor(server)},
+        extraHeaders: server.extraHeaders,
         body: {
           'ItemId': itemId,
           'MediaSourceId': itemId,
@@ -1237,6 +1285,7 @@ class JellyfinClient {
         '${server.url}/Sessions/Playing/Progress?ApiKey=${server.token}',
         allowSelfSigned: server.allowSelfSigned,
         headers: {'X-Emby-Authorization': await _authHeaderFor(server)},
+        extraHeaders: server.extraHeaders,
         body: {
           'ItemId': itemId,
           'PlaySessionId': _activePlaySessionId,
@@ -1262,6 +1311,7 @@ class JellyfinClient {
           '${server.url}/Sessions/Playing/Stopped?ApiKey=${server.token}',
           allowSelfSigned: server.allowSelfSigned,
           headers: {'X-Emby-Authorization': await _authHeaderFor(server)},
+        extraHeaders: server.extraHeaders,
           body: {
             'ItemId': itemId,
             'PlaySessionId': sessionId,
@@ -1288,9 +1338,118 @@ class JellyfinClient {
         await _postJson(url,
             allowSelfSigned: server.allowSelfSigned, timeoutSeconds: 8);
       } else {
-        await _deleteJson(url, allowSelfSigned: server.allowSelfSigned);
+        await _deleteJson(url,
+          allowSelfSigned: server.allowSelfSigned,
+          extraHeaders: server.extraHeaders);
       }
     } catch (_) {}
+  }
+
+  /// The saved, authenticated server a Jellyfin [VideoItem] plays from, or
+  /// null when the video isn't a Jellyfin item or its server is gone.
+  Future<JellyfinServer?> serverForVideo(VideoItem video) async {
+    final itemId = video.jellyfinItemId;
+    final serverId = video.jellyfinServerId;
+    if (itemId == null || itemId.isEmpty || serverId == null) return null;
+    final servers = await loadServers();
+    for (final s in servers) {
+      if (s.urlHost == serverId && s.isAuthenticated) return s;
+    }
+    return null;
+  }
+
+  /// Media type of a Jellyfin stream URL: `/Audio/` items are music tracks -
+  /// the video transcode tiers must never be offered (or built) for them.
+  static String? mediaTypeForVideo(VideoItem video) {
+    final uri = video.uri;
+    if (uri == null) return null;
+    return uri.contains('/Audio/') ? 'Audio' : 'Video';
+  }
+
+  /// Rebuilds [video] as a server-transcoded stream at [quality]
+  /// (quick win #7): same identity, resume key and headers, but the playable
+  /// URI is the HLS master playlist capped to the tier. Returns the input
+  /// unchanged for [StreamQuality.original], and null when the item is not a
+  /// Jellyfin video item, its server is gone, or it is an audio track.
+  Future<VideoItem?> transcodedVideoItem(
+    VideoItem video,
+    StreamQuality quality,
+  ) async {
+    if (!quality.isTranscoded) return video;
+    if (!isVideoQualityAvailable(mediaTypeForVideo(video))) return null;
+    final server = await serverForVideo(video);
+    if (server == null) return null;
+    // Preserve the selected media source id so a server with multiple versions
+    // keeps playing the version that was actually chosen. mediaSourceId is
+    // carried on the video item itself, and falls back to the URI query param.
+    final mediaSourceId =
+        video.mediaSourceId ?? Uri.parse(video.uri ?? '').queryParameters['mediaSourceId'];
+    final item = JellyfinItem(
+      id: video.jellyfinItemId!,
+      name: video.title,
+      mediaSourceId: mediaSourceId,
+    );
+    return VideoItem(
+      id: video.id,
+      title: video.title,
+      uri: transcodeUrl(
+        server,
+        item,
+        devId: await deviceId,
+        maxBitrateBps: quality.maxBitrateBps,
+        heightPx: quality.heightPx,
+      ),
+      resumeKey: video.resumeKey,
+      duration: video.duration,
+      sizeBytes: video.sizeBytes,
+      resolution: video.resolution,
+      allowSelfSigned: server.allowSelfSigned,
+      jellyfinServerId: video.jellyfinServerId,
+      jellyfinItemId: video.jellyfinItemId,
+      mediaSourceId: mediaSourceId,
+      httpHeaders: video.httpHeaders,
+      externalSubtitles: video.externalSubtitles,
+      chapters: video.chapters,
+      seasonNumber: video.seasonNumber,
+      episodeNumber: video.episodeNumber,
+      seriesName: video.seriesName,
+      isTranscoded: true,
+    );
+  }
+
+  /// Rebuilds [video] as the direct-play `stream` URL - the counterpart of
+  /// [transcodedVideoItem] for switching back to [StreamQuality.original]
+  /// mid-playback. Null when the server is gone or the item is audio.
+  Future<VideoItem?> directPlayVideoItem(VideoItem video) async {
+    if (!isVideoQualityAvailable(mediaTypeForVideo(video))) return null;
+    final server = await serverForVideo(video);
+    if (server == null) return null;
+    final mediaSourceId =
+        video.mediaSourceId ?? Uri.parse(video.uri ?? '').queryParameters['mediaSourceId'];
+    final item = JellyfinItem(
+      id: video.jellyfinItemId!,
+      name: video.title,
+      mediaSourceId: mediaSourceId,
+    );
+    return VideoItem(
+      id: video.id,
+      title: video.title,
+      uri: streamUrl(server, item),
+      resumeKey: video.resumeKey,
+      duration: video.duration,
+      sizeBytes: video.sizeBytes,
+      resolution: video.resolution,
+      allowSelfSigned: server.allowSelfSigned,
+      jellyfinServerId: video.jellyfinServerId,
+      jellyfinItemId: video.jellyfinItemId,
+      mediaSourceId: mediaSourceId,
+      httpHeaders: video.httpHeaders,
+      externalSubtitles: video.externalSubtitles,
+      chapters: video.chapters,
+      seasonNumber: video.seasonNumber,
+      episodeNumber: video.episodeNumber,
+      seriesName: video.seriesName,
+    );
   }
 
   /// Builds the direct-play [VideoItem] for [item] as a server-transcoded
@@ -1298,19 +1457,12 @@ class JellyfinClient {
   /// master playlist. Returns null when [video] isn't a Jellyfin item or its
   /// server is no longer saved (nothing to fall back to).
   Future<VideoItem?> transcodeFallbackFor(VideoItem video) async {
-    final itemId = video.jellyfinItemId;
-    final serverId = video.jellyfinServerId;
-    if (itemId == null || itemId.isEmpty || serverId == null) return null;
-    final servers = await loadServers();
-    JellyfinServer? server;
-    for (final s in servers) {
-      if (s.urlHost == serverId && s.isAuthenticated) {
-        server = s;
-        break;
-      }
-    }
+    final server = await serverForVideo(video);
     if (server == null) return null;
-    final item = JellyfinItem(id: itemId, name: video.title);
+    final item = JellyfinItem(
+      id: video.jellyfinItemId!,
+      name: video.title,
+    );
     return VideoItem(
       id: video.id,
       title: video.title,
@@ -1320,8 +1472,9 @@ class JellyfinClient {
       sizeBytes: video.sizeBytes,
       resolution: video.resolution,
       allowSelfSigned: server.allowSelfSigned,
-      jellyfinServerId: serverId,
-      jellyfinItemId: itemId,
+      jellyfinServerId: video.jellyfinServerId,
+      jellyfinItemId: video.jellyfinItemId,
+      httpHeaders: video.httpHeaders,
     );
   }
 
@@ -1363,7 +1516,7 @@ class JellyfinClient {
 
   /// Server artwork URL for an item's primary image
   /// (`/Items/{id}/Images/Primary?tag=…&ApiKey=…`), or null when the item has
-  /// no Primary tag. Used for Infuse-style library cards.
+  /// no Primary tag. Used for library cards.
   String? primaryImageUrl(JellyfinServer server, JellyfinItem item) {
     final tag = item.imageTags['Primary'];
     if (tag == null || tag.isEmpty) return null;

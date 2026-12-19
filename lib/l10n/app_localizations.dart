@@ -3296,6 +3296,24 @@ abstract class AppLocalizations {
   /// **'Playback stats'**
   String get playerPlaybackStats;
 
+  /// Quality sheet title
+  ///
+  /// In en, this message translates to:
+  /// **'Stream quality'**
+  String get playerStreamQuality;
+
+  /// Caption warning that tiers lose Dolby Vision / HDR
+  ///
+  /// In en, this message translates to:
+  /// **'Transcoding re-encodes on the server. Dolby Vision and HDR are lost.'**
+  String get playerStreamQualityCaption;
+
+  /// SnackBar when the tier URL cannot be built
+  ///
+  /// In en, this message translates to:
+  /// **'Could not switch the stream quality.'**
+  String get playerStreamQualityFailed;
+
   /// No SMB shares found on home
   ///
   /// In en, this message translates to:
@@ -3475,6 +3493,186 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Secondary subtitle (top)'**
   String get playerSecondarySubtitleTop;
+
+  /// player sheet row title
+  ///
+  /// In en, this message translates to:
+  /// **'Screenshot'**
+  String get playerScreenshot;
+
+  /// sheet title
+  ///
+  /// In en, this message translates to:
+  /// **'Screenshot'**
+  String get playerScreenshotTitle;
+
+  /// save row
+  ///
+  /// In en, this message translates to:
+  /// **'Save to Photos'**
+  String get playerScreenshotSave;
+
+  /// share row
+  ///
+  /// In en, this message translates to:
+  /// **'Share'**
+  String get playerScreenshotShare;
+
+  /// note about what the capture contains
+  ///
+  /// In en, this message translates to:
+  /// **'Captures the video frame as displayed - Dolby Vision / HDR appears tone-mapped, and subtitles or controls are not included.'**
+  String get playerScreenshotNote;
+
+  /// shown when the engine cannot capture
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t capture this playback path. A screenshot needs the video surface, and this one is not capturable (picture-in-picture, the Hardware SDR tone-mapping setting\'s TextureView, or the software playback path on iPad).'**
+  String get playerScreenshotUnavailable;
+
+  /// error line when the save fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save or share the screenshot.'**
+  String get playerScreenshotFailed;
+
+  /// selection menu item
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileBrowserRename;
+
+  /// selection menu item
+  ///
+  /// In en, this message translates to:
+  /// **'Move to folder'**
+  String get fileBrowserMoveAction;
+
+  /// app bar button tooltip/title
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileBrowserNewFolder;
+
+  /// move destination banner, count placeholder
+  ///
+  /// In en, this message translates to:
+  /// **'Move {count} items here'**
+  String fileBrowserMoveBanner(Object count);
+
+  /// move destination banner, singular
+  ///
+  /// In en, this message translates to:
+  /// **'Move 1 item here'**
+  String get fileBrowserMoveOne;
+
+  /// move banner confirm button
+  ///
+  /// In en, this message translates to:
+  /// **'Move here'**
+  String get fileBrowserMoveHere;
+
+  /// move banner cancel button
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get fileBrowserMoveCancel;
+
+  /// rename dialog title
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get fileBrowserRenameTitle;
+
+  /// rename dialog field hint
+  ///
+  /// In en, this message translates to:
+  /// **'New name'**
+  String get fileBrowserRenameHint;
+
+  /// new folder dialog title
+  ///
+  /// In en, this message translates to:
+  /// **'New folder'**
+  String get fileBrowserNewFolderTitle;
+
+  /// new folder dialog field hint
+  ///
+  /// In en, this message translates to:
+  /// **'Folder name'**
+  String get fileBrowserNewFolderHint;
+
+  /// name validation message
+  ///
+  /// In en, this message translates to:
+  /// **'File names can\'t be empty, contain /, or be only dots'**
+  String get fileBrowserNameInvalid;
+
+  /// snackbar when a network path is offered
+  ///
+  /// In en, this message translates to:
+  /// **'This action works on local files only'**
+  String get fileBrowserManageUnsupported;
+
+  /// Home + sheet row that opens the in-app browser
+  ///
+  /// In en, this message translates to:
+  /// **'Browser'**
+  String get homeBrowser;
+
+  /// Home + sheet Browser row subtitle
+  ///
+  /// In en, this message translates to:
+  /// **'Open a link you have yourself'**
+  String get homeBrowserSubtitle;
+
+  /// Tooltip for the tab strip's + button
+  ///
+  /// In en, this message translates to:
+  /// **'New tab'**
+  String get browserNewTab;
+
+  /// Tooltip for a tab's close button
+  ///
+  /// In en, this message translates to:
+  /// **'Close tab'**
+  String get browserCloseTab;
+
+  /// Toolbar back button tooltip
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get browserGoBack;
+
+  /// Toolbar forward button tooltip
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get browserGoForward;
+
+  /// Toolbar reload button tooltip
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get browserReload;
+
+  /// Address field hint
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a web address'**
+  String get browserAddressHint;
+
+  /// Snackbar when the address field holds something that is not a url
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid web address'**
+  String get browserAddressInvalid;
+
+  /// Toolbar counter for requests the ad-block filter refused on this tab, count placeholder
+  ///
+  /// In en, this message translates to:
+  /// **'{count} blocked'**
+  String browserBlocked(Object count);
 }
 
 class _AppLocalizationsDelegate

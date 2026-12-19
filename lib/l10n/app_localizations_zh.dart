@@ -1689,6 +1689,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get playerPlaybackStats => '播放统计';
 
   @override
+  String get playerStreamQuality => '画质';
+
+  @override
+  String get playerStreamQualityCaption => '服务器转码会重新编码，Dolby Vision 和 HDR 会丢失。';
+
+  @override
+  String get playerStreamQualityFailed => '无法切换画质。';
+
+  @override
   String get homeSmbNoShares => '未找到共享。请检查NAS共享设置。';
 
   @override
@@ -1784,4 +1793,100 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get playerSecondarySubtitleTop => '第二字幕（顶部）';
+
+  @override
+  String get playerScreenshot => '截图';
+
+  @override
+  String get playerScreenshotTitle => '截图';
+
+  @override
+  String get playerScreenshotSave => '保存到照片';
+
+  @override
+  String get playerScreenshotShare => '分享';
+
+  @override
+  String get playerScreenshotNote =>
+      '按当前显示的画面截图 - Dolby Vision / HDR 会显示为色调映射后的效果，且不包含字幕或控制按钮。';
+
+  @override
+  String get playerScreenshotUnavailable =>
+      '无法在此播放路径上截图。截图需要视频画面，而当前不可捕获（画中画、“硬件 SDR 色调映射”设置使用的 TextureView，或 iPad 上的软件播放路径）。';
+
+  @override
+  String get playerScreenshotFailed => '保存或分享截图失败。';
+
+  @override
+  String get fileBrowserRename => '重命名';
+
+  @override
+  String get fileBrowserMoveAction => '移动到文件夹';
+
+  @override
+  String get fileBrowserNewFolder => '新建文件夹';
+
+  @override
+  String fileBrowserMoveBanner(Object count) {
+    return '移动 $count 个项目到这里';
+  }
+
+  @override
+  String get fileBrowserMoveOne => '移动 1 个项目到这里';
+
+  @override
+  String get fileBrowserMoveHere => '移动到这里';
+
+  @override
+  String get fileBrowserMoveCancel => '取消';
+
+  @override
+  String get fileBrowserRenameTitle => '重命名';
+
+  @override
+  String get fileBrowserRenameHint => '新名称';
+
+  @override
+  String get fileBrowserNewFolderTitle => '新建文件夹';
+
+  @override
+  String get fileBrowserNewFolderHint => '文件夹名称';
+
+  @override
+  String get fileBrowserNameInvalid => '文件名不能为空、不能包含 /，也不能只是圆点';
+
+  @override
+  String get fileBrowserManageUnsupported => '此操作仅支持本地文件';
+
+  @override
+  String get homeBrowser => '浏览器';
+
+  @override
+  String get homeBrowserSubtitle => '打开你自己的链接';
+
+  @override
+  String get browserNewTab => '新标签页';
+
+  @override
+  String get browserCloseTab => '关闭标签页';
+
+  @override
+  String get browserGoBack => '后退';
+
+  @override
+  String get browserGoForward => '前进';
+
+  @override
+  String get browserReload => '重新加载';
+
+  @override
+  String get browserAddressHint => '输入网址';
+
+  @override
+  String get browserAddressInvalid => '请输入有效的网址';
+
+  @override
+  String browserBlocked(Object count) {
+    return '已拦截 $count 个请求';
+  }
 }

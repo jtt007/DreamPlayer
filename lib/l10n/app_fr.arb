@@ -2320,6 +2320,18 @@
   "playerAutoFetched": "Récupéré automatiquement : {fileName}",
   "playerPictureInPicture": "Picture-in-picture",
   "playerPlaybackStats": "Statistiques de lecture",
+  "playerStreamQuality": "Qualite du flux",
+  "@playerStreamQuality": {
+    "description": "Titre de la feuille de qualite"
+  },
+  "playerStreamQualityCaption": "Le transcodage ré-encode sur le serveur. Dolby Vision et HDR sont perdus.",
+  "@playerStreamQualityCaption": {
+    "description": "Avertissement: les niveaux perdent Dolby Vision / HDR"
+  },
+  "playerStreamQualityFailed": "Impossible de changer la qualité du flux.",
+  "@playerStreamQualityFailed": {
+    "description": "SnackBar quand l URL du niveau est indisponible"
+  },
   "homeSmbNoShares": "Aucun partage trouvé. Vérifiez les paramètres de partage de votre NAS.",
   "errorRetry": "Réessayer",
   "errorTryMpv": "Essayer avec MPV",
@@ -2349,5 +2361,125 @@
   "settingsMpvUserConfigNone": "Aucune",
   "settingsMpvUserConfigChange": "Changer de fichier…",
   "settingsMpvUserConfigHint": "Votre mpv.conf est appliqué par-dessus les réglages MPV de DreamPlayer (options uniquement - scripts et profils sont ignorés). vo/wid sont protégés pour garder la surface vidéo attachée.",
-  "playerSecondarySubtitleTop": "Sous-titre secondaire (haut)"
+  "playerSecondarySubtitleTop": "Sous-titre secondaire (haut)",
+  "playerScreenshot": "Capture",
+  "@playerScreenshot": {
+    "description": "player sheet row title"
+  },
+  "playerScreenshotTitle": "Capture",
+  "@playerScreenshotTitle": {
+    "description": "sheet title"
+  },
+  "playerScreenshotSave": "Enregistrer dans Photos",
+  "@playerScreenshotSave": {
+    "description": "save row"
+  },
+  "playerScreenshotShare": "Partager",
+  "@playerScreenshotShare": {
+    "description": "share row"
+  },
+  "playerScreenshotNote": "Capture l'image telle qu'affichée - Dolby Vision / HDR apparaît avec le tone-mapping, et les sous-titres ou boutons ne sont pas inclus.",
+  "@playerScreenshotNote": {
+    "description": "note about what the capture contains"
+  },
+  "playerScreenshotUnavailable": "Capture impossible sur ce chemin de lecture. Une capture a besoin de la surface vidéo, et celle-ci n'est pas capturable (picture-in-picture, la TextureView du réglage de tone-mapping SDR materiel, ou le chemin logiciel sur iPad).",
+  "@playerScreenshotUnavailable": {
+    "description": "shown when the engine cannot capture"
+  },
+  "playerScreenshotFailed": "Impossible d'enregistrer ou de partager la capture.",
+  "@playerScreenshotFailed": {
+    "description": "error line when the save fails"
+  },
+  "fileBrowserRename": "Renommer",
+  "@fileBrowserRename": {
+    "description": "selection menu item"
+  },
+  "fileBrowserMoveAction": "Deplacer vers un dossier",
+  "@fileBrowserMoveAction": {
+    "description": "selection menu item"
+  },
+  "fileBrowserNewFolder": "Nouveau dossier",
+  "@fileBrowserNewFolder": {
+    "description": "app bar button tooltip/title"
+  },
+  "fileBrowserMoveBanner": "Deplacer {count} elements ici",
+  "@fileBrowserMoveBanner": {
+    "description": "move destination banner, count placeholder"
+  },
+  "fileBrowserMoveOne": "Deplacer 1 element ici",
+  "@fileBrowserMoveOne": {
+    "description": "move destination banner, singular"
+  },
+  "fileBrowserMoveHere": "Deplacer ici",
+  "@fileBrowserMoveHere": {
+    "description": "move banner confirm button"
+  },
+  "fileBrowserMoveCancel": "Annuler",
+  "@fileBrowserMoveCancel": {
+    "description": "move banner cancel button"
+  },
+  "fileBrowserRenameTitle": "Renommer",
+  "@fileBrowserRenameTitle": {
+    "description": "rename dialog title"
+  },
+  "fileBrowserRenameHint": "Nouveau nom",
+  "@fileBrowserRenameHint": {
+    "description": "rename dialog field hint"
+  },
+  "fileBrowserNewFolderTitle": "Nouveau dossier",
+  "@fileBrowserNewFolderTitle": {
+    "description": "new folder dialog title"
+  },
+  "fileBrowserNewFolderHint": "Nom du dossier",
+  "@fileBrowserNewFolderHint": {
+    "description": "new folder dialog field hint"
+  },
+  "fileBrowserNameInvalid": "Un nom ne peut pas etre vide, contenir / ou n etre forme que de points",
+  "@fileBrowserNameInvalid": {
+    "description": "name validation message"
+  },
+  "fileBrowserManageUnsupported": "Cette action ne concerne que les fichiers locaux",
+  "@fileBrowserManageUnsupported": {
+    "description": "snackbar when a network path is offered"
+  },
+  "homeBrowser": "Navigateur",
+  "@homeBrowser": {
+    "description": "Home + sheet row that opens the in-app browser"
+  },
+  "homeBrowserSubtitle": "Ouvrez un lien que vous possédez",
+  "@homeBrowserSubtitle": {
+    "description": "Home + sheet Browser row subtitle"
+  },
+  "browserNewTab": "Nouvel onglet",
+  "@browserNewTab": {
+    "description": "Tooltip for the tab strip's + button"
+  },
+  "browserCloseTab": "Fermer l'onglet",
+  "@browserCloseTab": {
+    "description": "Tooltip for a tab's close button"
+  },
+  "browserGoBack": "Retour",
+  "@browserGoBack": {
+    "description": "Toolbar back button tooltip"
+  },
+  "browserGoForward": "Suivant",
+  "@browserGoForward": {
+    "description": "Toolbar forward button tooltip"
+  },
+  "browserReload": "Recharger",
+  "@browserReload": {
+    "description": "Toolbar reload button tooltip"
+  },
+  "browserAddressHint": "Saisir une adresse web",
+  "@browserAddressHint": {
+    "description": "Address field hint"
+  },
+  "browserAddressInvalid": "Saisir une adresse web valide",
+  "@browserAddressInvalid": {
+    "description": "Snackbar when the address field holds something that is not a url"
+  },
+  "browserBlocked": "{count} bloquées",
+  "@browserBlocked": {
+    "description": "Toolbar counter for requests the ad-block filter refused on this tab, count placeholder"
+  }
 }

@@ -39,6 +39,7 @@ import '../utils/codec_info.dart';
 import '../utils/file_info_extractor.dart';
 import '../utils/tv_helper.dart';
 import '../utils/storage_path.dart';
+import '../utils/stream_quality.dart';
 import '../utils/season_group.dart' as sg;
 import '../widgets/season_progress_ring.dart';
 import '../widgets/tmdb_fix_match_dialog.dart';
@@ -793,7 +794,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
         });
       }
     }
-    // Auto-resolve TMDB metadata if not cached (Nova-style: every file
+    // Auto-resolve TMDB metadata if not cached (every file
     // tap triggers a background lookup so the details page is never blank).
     if (_meta == null && widget.video != null) {
       try {
@@ -1011,7 +1012,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
         _folderError = null;
       });
       _refreshWatched();
-      // Nova-style: background-resolve TMDB for all video files so metadata
+      // Background-resolve TMDB for all video files so metadata
       // is ready when the user taps a file.  Each file resolves independently
       // (no stagger) so the listener fires immediately per file and the tile
       // shows its poster as soon as the TMDB match lands - same as v0.3.8.
@@ -1057,7 +1058,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
         _folderError = null;
       });
       _refreshWatched();
-      // Nova-style: background-resolve TMDB for all Jellyfin playables so
+      // Background-resolve TMDB for all Jellyfin playables so
       // their tile shows a poster and the opened details screen has per-episode
       // names/ratings/stills ready (mirrors the FileBrowser path above).
       for (final item in playables) {
@@ -1549,19 +1550,38 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
   Future<void> _play({
     bool fromBeginning = false,
     PlayEngine? engine,
+    StreamQuality quality = StreamQuality.original,
   }) async {
-    debugPrint('_play called: fromBeginning=$fromBeginning engine=$engine video=${widget.video?.title}');
+    debugPrint('_play called: fromBeginning=$fromBeginning engine=$engine video=${widget.video?.title} quality=$quality');
     // Pref load is async - if Resume is tapped before it lands, a stale
     // `ask` + sticky last-engine would reopen MPV after the user picked Media3.
     if (!_defaultEngineLoaded) {
       await _loadDefaultEngine();
       if (!mounted) return;
     }
+    final VideoItem target;
+    if (quality != StreamQuality.original) {
+      final l10n = AppLocalizations.of(context);
+      final tierVideo = await _jellyfin.transcodedVideoItem(
+        widget.video!,
+        quality,
+      );
+      if (!mounted) return;
+      if (tierVideo == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l10n.playerStreamQualityFailed)),
+        );
+        return;
+      }
+      target = tierVideo;
+    } else {
+      target = widget.video!;
+    }
     final resolved = _resolveEngine(engine: engine, fromBeginning: fromBeginning);
     debugPrint('_play: resolved engine=$resolved');
     await Navigator.of(context).push(
       PlayerScreen.route(
-        video: widget.video!,
+        video: target,
         startFromBeginning: fromBeginning,
         initialEngine: resolved,
       ),
@@ -1576,6 +1596,81 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
     await _loadResume();
     // Also refresh progress bars for sibling episode tiles.
     await _refreshPositions();
+  }
+
+  /// Long-press wrapper for the Play buttons (quick win #7): a Jellyfin item
+  /// opens the stream-quality sheet on a long-press while the plain tap still
+  /// plays. Non-Jellyfin sources simply open nothing.
+  Widget _qualityLongPress(Widget child) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPress: () => _openQualitySheet(),
+        child: child,
+      );
+
+  /// Long-press on Play (quick win #7): pick a server-transcoded tier before
+  /// playback starts. Jellyfin items only - the tier is expressed as a URI
+  /// this client can build, so any other source has nothing to offer. TV
+  /// reaches the same picker from the player sheet instead.
+  Future<void> _openQualitySheet() async {
+    final video = widget.video;
+    if (video == null || video.jellyfinServerId == null) return;
+    // Audio items have no video tiers to offer (Jellyfin streams them from
+    // the /Audio/ endpoint).
+    if (!isVideoQualityAvailable(JellyfinClient.mediaTypeForVideo(video))) return;
+    final l10n = AppLocalizations.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF16161A),
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.playerStreamQuality,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      l10n.playerStreamQualityCaption,
+                      style: const TextStyle(
+                          color: Colors.white54, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              for (final q in StreamQuality.values)
+                ListTile(
+                  leading: Icon(
+                    q == StreamQuality.original
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                  color: q == StreamQuality.original
+                      ? Colors.white
+                      : Colors.white54,
+                ),
+                  title: Text(q.label,
+                      style: const TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(_play(quality: q));
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// Folder mode: play the folder's standalone movie file directly. Unlike
@@ -2144,7 +2239,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                             Row(
                               children: [
                                 Expanded(
-                                  child: _tvWrap(FilledButton.icon(
+                                  child: _qualityLongPress(_tvWrap(FilledButton.icon(
                                     onPressed: _play,
                                     style: FilledButton.styleFrom(
                                       minimumSize: const Size.fromHeight(52),
@@ -2154,7 +2249,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                                       'Resume from ${_formatClock(bestResume)}$_engineSuffix',
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                  )),
+                                  ))),
                                 ),
                                 const SizedBox(width: 12),
                                 Tooltip(
@@ -2172,14 +2267,14 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                               ],
                             ),
                           ] else ...[
-                            _tvWrap(FilledButton.icon(
+                            _qualityLongPress(_tvWrap(FilledButton.icon(
                               onPressed: _play,
                               style: FilledButton.styleFrom(
                                 minimumSize: const Size.fromHeight(52),
                               ),
                               icon: const Icon(Icons.play_arrow),
                               label: Text('Play$_engineSuffix'),
-                            )),
+                            ))),
                           ],
                           if (showMpvOption)
                             ..._mpvButton(resume: resumeMpv),
@@ -2203,14 +2298,14 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _tvWrap(FilledButton.icon(
+                          _qualityLongPress(_tvWrap(FilledButton.icon(
                             onPressed: _play,
                             style: FilledButton.styleFrom(
                               minimumSize: const Size.fromHeight(52),
                             ),
                             icon: const Icon(Icons.play_arrow),
                             label: Text('Play$_engineSuffix'),
-                          )),
+                          ))),
                           if (showMpvOption) ..._mpvButton(resume: null),
                           if (_isNetworkSource)
                             Padding(
@@ -2682,7 +2777,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                   ],
                 ),
 
-                // ── Cast row (Nova-style) ──
+                // ── Cast row ──
                 if (details != null && details.cast.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   _CastRow(cast: details.cast),
@@ -2702,7 +2797,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                   ),
                 ],
 
-                // ── Stills gallery (Nova-style, right below cast) ──
+                // ── Stills gallery (right below cast) ──
                 // A matched movie (incl. movie folders) shows the TMDB
                 // backdrops as a 16:9 stills row; a single episode shows its
                 // own stills gallery.
@@ -2720,7 +2815,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                   ),
                 ],
 
-                // ── Trailers card (Nova-style) ──
+                // ── Trailers card ──
                 if (details != null && details.trailers.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   _TrailersCard(trailers: details.trailers),
@@ -2733,7 +2828,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
                   _ExtrasCard(extras: details.extras),
                 ],
 
-                // ── File info card (Nova-style) ──
+                // ── File info card ──
                 if (infoVideo != null) ...[
                   const SizedBox(height: 20),
                   _FileInfoCard(
@@ -2808,7 +2903,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
             !ParsedFileName.parse(e.name).isEpisode &&
             !_epPattern.hasMatch(e.name))
         .toList();
-    // Infuse-style local extras (`-deleted`, `-featurette`, ...) are pulled out
+    // Local extras (`-deleted`, `-featurette`, ...) are pulled out
     // of BOTH lists into their own playable section below (competitor-gap #9):
     // an extra named `Show.S01E01-deleted.mkv` must not duplicate the real
     // episode's row, and a folder shows one movie card plus its extras.
@@ -2934,7 +3029,7 @@ class _TmdDetailsScreenState extends State<TmdDetailsScreen> {
             childCount: movies.length,
           ),
         ),
-      // Local extras (`-deleted`, `-featurette`, ...) - Infuse's naming
+      // Local extras (`-deleted`, `-featurette`, ...) - the naming
       // convention. Same play path as any other file, labelled by kind.
       if (extras.isNotEmpty) ...[
         SliverPadding(
@@ -3446,15 +3541,15 @@ class _FactChip extends StatelessWidget {
   }
 }
 
-/// Nova-style file info card - shows every technical detail of the file,
-/// just as Nova Video Player does. Wired for **all** sources (local,
+/// File info card - shows every technical detail of the file. Wired for
+/// **all** sources (local,
 /// SMB/WebDAV/FTP/UPnP/Jellyfin): name, location (smb:// / file:// /
 /// https://), duration, size, video codec · resolution · fps · HDR, and
 /// audio codec · channels · language.
 ///
 /// When [probe] is available (native MediaExtractor probe of the file
 /// header), its values override the filename-derived ones - exactly how
-/// Nova probes the container instead of parsing the filename.
+/// The container is probed instead of parsing the filename.
 class _FileInfoCard extends StatelessWidget {
   const _FileInfoCard({required this.video, this.probe, this.probing = false});
   final VideoItem video;
@@ -3536,23 +3631,23 @@ class _FileInfoCard extends StatelessWidget {
     // Build info rows
     final rows = <Widget>[];
 
-    // HDR format badge (Nova-style)
+    // HDR format badge
     if (hdrFormat != HdrFormat.sdr) {
       rows.add(_HdrBadge(format: hdrFormat));
       rows.add(const SizedBox(height: 8));
     }
 
-    // File name - always show (Nova header for file info)
+    // File name - always show (the file-info header)
     rows.add(_InfoRow(icon: Icons.description_outlined, label: video.title));
 
-    // Location - Nova shows the full SMB / file path under the file info.
+    // Location - the full SMB / file path under the file info.
     // All sources wire the same card: local absolute, smb://share/…, https://
     // webdav, ftp://, content://, jellyfin server path via resumeKey fallback.
     if (location.isNotEmpty) {
       rows.add(_InfoRow(icon: Icons.folder_open, label: location));
     }
 
-    // Duration (when known - via probe for local/http like Nova, else after playback)
+    // Duration (when known - via probe for local/http, else after playback)
     if (duration > Duration.zero) {
       final label = Duration(milliseconds: duration.inMilliseconds).inHours > 0
           ? '${duration.inHours}:${(duration.inMinutes % 60).toString().padLeft(2, '0')}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}'
@@ -3578,7 +3673,7 @@ class _FileInfoCard extends StatelessWidget {
       rows.add(_InfoRow(icon: Icons.videocam, label: videoInfo));
     }
 
-    // Audio: codec · channels · language (Nova lists each track; we show the
+    // Audio: codec · channels · language (each track is listed; we show the
     // primary filename-derived track for all shares - local/SMB/WebDAV/FTP/UPnP).
     if (audioCodec != null && audioCodec.isNotEmpty) {
       final formatted = formatAudioCodec(audioCodec);
@@ -3651,7 +3746,7 @@ class _FileInfoCard extends StatelessWidget {
   }
 }
 
-/// Nova-style HDR format badge with color coding.
+/// HDR format badge with color coding.
 class _HdrBadge extends StatelessWidget {
   const _HdrBadge({required this.format});
   final HdrFormat format;
@@ -3707,7 +3802,7 @@ class _HdrBadge extends StatelessWidget {
   }
 }
 
-/// Nova-style subtitles card with OpenSubtitles search button.
+/// Subtitles card with OpenSubtitles search button.
 class _SubtitlesCard extends StatelessWidget {
   const _SubtitlesCard({required this.video});
   final VideoItem video;
@@ -3777,7 +3872,7 @@ Future<void> launchTmdVideo(BuildContext context, TmdTrailer video) async {
   }
 }
 
-/// Nova-style trailers card - YouTube links.
+/// Trailers card - YouTube links.
 class _TrailersCard extends StatelessWidget {
   const _TrailersCard({required this.trailers});
   final List<TmdTrailer> trailers;
@@ -3854,7 +3949,7 @@ class _ExtrasCard extends StatelessWidget {
   }
 }
 
-/// Horizontal scrollable cast row (Nova-style) showing actor photos, names,
+/// Horizontal scrollable cast row showing actor photos, names,
 /// and character names.
 class _CastRow extends StatelessWidget {
   const _CastRow({required this.cast, this.title = 'Cast'});
@@ -3952,7 +4047,7 @@ class _CastRow extends StatelessWidget {
   }
 }
 
-/// Horizontal scrollable stills gallery (Nova-style) for episode detail views.
+/// Horizontal scrollable stills gallery for episode detail views.
 class _StillsGallery extends StatelessWidget {
   const _StillsGallery({required this.stills});
   final List<String> stills;
@@ -4167,7 +4262,7 @@ class _FolderEntryTile extends StatelessWidget {
         ? 'S${effectiveSeason.toString().padLeft(2, '0')}E${parsed.episode.toString().padLeft(2, '0')}'
         : '';
 
-    // Prefer per-episode still thumbnail over series poster (Nova-style).
+    // Prefer per-episode still thumbnail over series poster.
     final stillUrl = episode?.stillUrl();
     final posterUrl = stillUrl ?? posterUrlOf(tmdbMeta);
 
@@ -4354,7 +4449,7 @@ class _JellyfinEntryTile extends StatelessWidget {
       if (item.sizeLabel.isNotEmpty) item.sizeLabel,
     ].where((s) => s.isNotEmpty).join(' · ');
 
-    // Prefer per-episode still thumbnail over series poster (Nova-style).
+    // Prefer per-episode still thumbnail over series poster.
     final stillUrl = episode?.stillUrl();
     final posterUrl = stillUrl ?? posterUrlOf(tmdbMeta);
 
@@ -4364,7 +4459,7 @@ class _JellyfinEntryTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Show episode name on its own line when available (Nova-style).
+              // Show episode name on its own line when available.
               if (episode != null && episode!.name.isNotEmpty)
                 Text(
                   episode!.name,

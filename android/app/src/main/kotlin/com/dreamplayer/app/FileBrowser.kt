@@ -136,6 +136,11 @@ class FileBrowser(private val activity: MainActivity) {
                 // delete, and a mis-fired tap on a NAS share is real data loss.
                 "deleteLocalFile" -> deleteLocalFile(call, result)
                 "copyLocalToDownloads" -> copyLocalToDownloads(call, result)
+                // Rename / create folder / move (quick win #20): local +
+                // bookmarked tree storage only, like delete.
+                "renameFile" -> renameFile(call, result)
+                "createFolder" -> createFolder(call, result)
+                "moveSelection" -> moveSelection(call, result)
                 "resolveImportedPath" -> result.success(true)
                 "resolvePath" -> result.success(true)
                 "removeBookmark" -> {
@@ -329,6 +334,274 @@ class FileBrowser(private val activity: MainActivity) {
         }
     }
 
+    // MARK: - Rename / create folder / move (quick win #20)
+
+    /// Same rule as the Dart helper (lib/utils/file_name_rules.dart),
+    /// duplicated so a wrong caller cannot bypass it.
+    /// 'empty' | 'slash' | 'dots' | null.
+    private fun fileNameError(name: String): String? {
+        val trimmed = name.trim()
+        return when {
+            trimmed.isEmpty() -> "empty"
+            trimmed.contains("/") -> "slash"
+            trimmed.replace(".", "").isEmpty() -> "dots"
+            else -> null
+        }
+    }
+
+    /// Resolves a browser path (`tree:<id>/<relative>`, or a plain storage
+    /// path) to a local [File]. Null for network paths and for tree bookmarks
+    /// whose backing volume has no local path (cloud providers).
+    private fun localFileFor(path: String): File? {
+        if (path.startsWith("smb:") || path.startsWith("smb_") ||
+            path.startsWith("ftp:") || path.startsWith("sftp:") ||
+            path.startsWith("http") ||
+            path.startsWith("jellyfin:") || path.startsWith("upnp:") ||
+            path.startsWith("content:") || path.startsWith("cx:")
+        ) {
+            return null
+        }
+        if (path.startsWith("tree:")) {
+            val (id, relative) = parseTreePath(path)
+            val treeUri = treeUriFor(id) ?: return null
+            return resolveLocalPath(treeUri, relative)?.let { File(it) } ?: null
+        }
+        return File(path)
+    }
+
+    /// Renames one file. Plain paths and `tree:` bookmarks resolve to a local
+    /// file; a `content://` document URI renames through SAF. Answers the new
+    /// path / uri, or null / an error on refusal (never clobbers: an existing
+    /// destination name fails with `already_exists`). Files only this batch:
+    /// renaming a folder invalidates the browser's current path and any
+    /// library bookmark.
+    private fun renameFile(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path")
+        val uri = call.argument<String>("uri")
+        val newName = call.argument<String>("newName")
+        val err = fileNameError(newName ?: "")
+        if (newName == null || err != null) {
+            result.error("bad_args", "Invalid name: $err", null)
+            return
+        }
+        val isSafDocument = uri != null && uri.startsWith("content://")
+        // A granted content:// document only needs its own URI permission
+        // (like the delete path); All Files Access is for plain paths.
+        if (!isSafDocument && !hasAllFilesAccess()) {
+            result.error("no_permission", "All Files Access is required to rename", null)
+            return
+        }
+        if (isSafDocument) {
+            // DocumentFile (already used for tree listing) owns the SAF
+            // plumbing: collision preflight via the parent's children, then
+            // renameTo, which calls DocumentsContract.renameDocument.
+            val doc = DocumentFile.fromSingleUri(activity, Uri.parse(uri))
+            if (doc == null || !doc.isFile) {
+                result.error("not_found", "That file no longer exists", null)
+                return
+            }
+            val parent = doc.parentFile
+            if (parent != null) {
+                val exists = try {
+                    parent.listFiles().any { it.name == newName }
+                } catch (e: Exception) {
+                    false // A provider that refuses the query still renames safely.
+                }
+                if (exists) {
+                    result.error("already_exists", "A file called $newName already exists here", null)
+                    return
+                }
+            }
+            val renamed = try {
+                doc.renameTo(newName) == true
+            } catch (e: Exception) {
+                result.error("rename_failed", e.message ?: "Could not rename the file", null)
+                return
+            }
+            result.success(if (renamed) doc.uri.toString() else null)
+            return
+        }
+        // A tree bookmark whose backing volume is not a local path (cloud
+        // providers) cannot be acted on here - say so instead of claiming the
+        // file is gone.
+        if (path != null && path.startsWith("tree:") && localFileFor(path) == null) {
+            result.error("unsupported", "That folder is not stored locally - it cannot be renamed from here", null)
+            return
+        }
+        val file = if (path != null) localFileFor(path) else null
+        if (file == null || !file.exists()) {
+            result.error("not_found", "That file no longer exists", null)
+            return
+        }
+        if (file.isDirectory) {
+            result.error("unsupported", "Folders cannot be renamed yet", null)
+            return
+        }
+        if (!isDeletableTarget(file)) {
+            result.error("no_permission", "No permission to rename this file", null)
+            return
+        }
+        val dest = File(file.parentFile, newName)
+        if (dest.exists()) {
+            result.error("already_exists", "A file called $newName already exists here", null)
+            return
+        }
+        val moved = try { file.renameTo(dest) } catch (e: Exception) { false }
+        result.success(if (moved) dest.absolutePath else null)
+    }
+
+    /// Creates a directory under [parentPath] (local / tree bookmark) or
+    /// [parentUri] (a SAF tree). Answers the new path / uri; an existing name
+    /// fails with `already_exists` - nothing is ever overwritten.
+    private fun createFolder(call: MethodCall, result: MethodChannel.Result) {
+        val parentPath = call.argument<String>("parentPath")
+        val parentUri = call.argument<String>("parentUri")
+        val name = call.argument<String>("name")
+        val err = fileNameError(name ?: "")
+        if (name == null || err != null) {
+            result.error("bad_args", "Invalid name: $err", null)
+            return
+        }
+        val isSafParent = parentUri != null && parentUri.startsWith("content://")
+        // A granted tree URI only needs its own permission (like delete);
+        // All Files Access is for plain paths.
+        if (!isSafParent && !hasAllFilesAccess()) {
+            result.error("no_permission", "All Files Access is required to create a folder", null)
+            return
+        }
+        if (isSafParent) {
+            // Preflight the sibling name: createDocument's collision behavior
+            // is provider-defined and may append a suffix instead of
+            // refusing - we refuse ourselves so nothing is silently renamed.
+            val parentDoc = DocumentFile.fromTreeUri(activity, Uri.parse(parentUri))
+            val exists = try {
+                parentDoc?.listFiles()?.any { it.name == name } == true
+            } catch (e: Exception) {
+                false
+            }
+            if (exists) {
+                result.error("already_exists", "A folder called $name already exists here", null)
+                return
+            }
+            val created = try {
+                DocumentsContract.createDocument(
+                    activity.contentResolver,
+                    Uri.parse(parentUri),
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    name,
+                )?.toString()
+            } catch (e: Exception) {
+                result.error("create_failed", e.message ?: "Could not create the folder", null)
+                return
+            }
+            result.success(created)
+            return
+        }
+        val parent = if (parentPath != null) localFileFor(parentPath) else null
+        if (parent == null || !parent.isDirectory) {
+            result.error("not_found", "That folder no longer exists", null)
+            return
+        }
+        if (!isDeletableTarget(parent)) {
+            result.error("no_permission", "No permission to create a folder here", null)
+            return
+        }
+        val dir = File(parent, name)
+        if (dir.exists()) {
+            result.error("already_exists", "A folder called $name already exists here", null)
+            return
+        }
+        val created = try { dir.mkdirs() } catch (e: Exception) { false }
+        result.success(if (created) dir.absolutePath else null)
+    }
+
+    /// Moves a batch of files into [destPath]. Answers
+    /// `{moved, failures, newPaths}` with `newPaths[i]` aligned to
+    /// `paths[i]` (a null entry was refused). Per item: files only, same
+    /// volume, no clobber, no ancestor cycle - everything else collects a
+    /// failure entry so a partial move still reports what moved.
+    private fun moveSelection(call: MethodCall, result: MethodChannel.Result) {
+        val paths = call.argument<List<String>>("paths") ?: emptyList()
+        val destPath = call.argument<String>("destPath")
+        if (paths.isEmpty()) {
+            result.error("bad_args", "Missing paths", null)
+            return
+        }
+        if (!hasAllFilesAccess()) {
+            result.error("no_permission", "All Files Access is required to move files", null)
+            return
+        }
+        val destDir = if (destPath != null) localFileFor(destPath) else null
+        if (destDir == null || !destDir.isDirectory) {
+            result.error("not_found", "That folder no longer exists", null)
+            return
+        }
+        if (!isDeletableTarget(destDir)) {
+            result.error("no_permission", "No permission to move files here", null)
+            return
+        }
+        val destCanon = try { destDir.canonicalPath } catch (e: Exception) { destDir.absolutePath }
+        var moved = 0
+        val failures = mutableListOf<Map<String, Any?>>()
+        val newPaths = mutableListOf<String?>()
+        for (srcPath in paths) {
+            val src = localFileFor(srcPath) ?: run {
+                failures.add(mapOf("path" to srcPath, "error" to "unsupported"))
+                newPaths.add(null)
+                continue
+            }
+            if (!src.exists()) {
+                failures.add(mapOf("path" to srcPath, "error" to "not_found"))
+                newPaths.add(null)
+                continue
+            }
+            // Files only: a folder move is recursive, and the browser's
+            // current path (and library bookmarks) can point into it.
+            if (src.isDirectory) {
+                failures.add(mapOf("path" to srcPath, "error" to "unsupported"))
+                newPaths.add(null)
+                continue
+            }
+            val srcCanon = try { src.canonicalPath } catch (e: Exception) { src.absolutePath }
+            // Ancestor cycle: moving a folder into itself (or into its own
+            // descendant) would orphan the tree. A file cannot be an ancestor,
+            // but a wrong caller could still pass a folder.
+            if (destCanon == srcCanon || destCanon.startsWith("$srcCanon/")) {
+                failures.add(mapOf("path" to srcPath, "error" to "cycle"))
+                newPaths.add(null)
+                continue
+            }
+            val dest = File(destDir, src.name)
+            if (dest.exists()) {
+                failures.add(mapOf("path" to srcPath, "error" to "already_exists"))
+                newPaths.add(null)
+                continue
+            }
+            // renameTo works within one filesystem (across directories too);
+            // when it fails and the parents differ, that is the cross-volume
+            // case we must refuse honestly instead of reporting "move_failed".
+            val srcParent = try { src.parentFile.canonicalPath } catch (e: Exception) { src.parentFile.absolutePath }
+            val ok = try { src.renameTo(dest) } catch (e: Exception) { false }
+            if (ok) {
+                moved++
+                newPaths.add(dest.absolutePath)
+            } else if (srcParent != destCanon) {
+                failures.add(mapOf("path" to srcPath, "error" to "cross_volume"))
+                newPaths.add(null)
+            } else {
+                failures.add(mapOf("path" to srcPath, "error" to "move_failed"))
+                newPaths.add(null)
+            }
+        }
+        result.success(
+            mapOf(
+                "moved" to moved,
+                "failures" to failures,
+                "newPaths" to newPaths,
+            ),
+        )
+    }
+
     /// True when [file] lives under a real external-storage root.
     ///
     /// Guards recursive deletion: a bug in the UI must not be able to walk up
@@ -419,65 +692,17 @@ class FileBrowser(private val activity: MainActivity) {
     /// [android.media.MediaMetadataRetriever.embeddedPicture] returns null -
     /// some SoC extractors (MediaTek on Android TV boxes) report no picture
     /// for a valid `covr` atom, so the vinyl UI shows no art on one box but
-    /// does on another (Discord report 2026-11-30). Parses the `covr` atom
-    /// directly: scans the head and tail of the file for the ASCII "covr"
-    /// fourCC (moov often sits at the end of non-fast-start files), then reads
-    /// its `data` child payload. Local/temp files only.
-    private fun mp4CovrArt(filePath: String): ByteArray? {
-        val ext = filePath.substringAfterLast('.').lowercase()
-        if (ext != "mp4" && ext != "m4a" && ext != "m4b" && ext != "mov") return null
-        return try {
-            val f = java.io.File(filePath)
-            if (!f.exists()) return null
-            val len = f.length()
-            val head = ByteArray(minOf(len, 8L * 1024 * 1024).toInt())
-            val tail = ByteArray(minOf(len, 8L * 1024 * 1024).toInt())
-            java.io.RandomAccessFile(f, "r").use { raf ->
-                raf.readFully(head)
-                if (len > head.size) raf.seek(len - tail.size)
-                raf.readFully(tail)
-            }
-            parseCovr(head) ?: parseCovr(tail)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseCovr(buf: ByteArray): ByteArray? {
-        val needle = "covr".toByteArray(Charsets.US_ASCII)
-        var i = indexOf(buf, needle)
-        while (i >= 4) {
-            // covr atom: [size(4)]['covr'][data atom: size(4) 'data' ver/flags(4) reserved(4) payload]
-            if (i + 16 <= buf.size &&
-                buf[i + 4].toInt() == 'd'.code && buf[i + 5].toInt() == 'a'.code &&
-                buf[i + 6].toInt() == 't'.code && buf[i + 7].toInt() == 'a'.code
-            ) {
-                val dataSize = readUInt32BE(buf, i + 4)
-                val payloadLen = dataSize - 16
-                if (payloadLen > 0 && i + 16 + payloadLen <= buf.size) {
-                    return buf.copyOfRange(i + 16, i + 16 + payloadLen)
-                }
-            }
-            i = indexOf(buf, needle, i + 1)
-        }
-        return null
-    }
-
-    private fun indexOf(haystack: ByteArray, needle: ByteArray, from: Int = 0): Int {
-        outer@ for (i in from..(haystack.size - needle.size)) {
-            for (j in needle.indices) {
-                if (haystack[i + j] != needle[j]) continue@outer
-            }
-            return i
-        }
-        return -1
-    }
-
-    private fun readUInt32BE(buf: ByteArray, at: Int): Int =
-        ((buf[at].toInt() and 0xFF) shl 24) or
-            ((buf[at + 1].toInt() and 0xFF) shl 16) or
-            ((buf[at + 2].toInt() and 0xFF) shl 8) or
-            (buf[at + 3].toInt() and 0xFF)
+    /// does on another (Discord report 2026-11-30); an Atmos (E-AC3) m4a the
+    /// platform MP4 extractor refuses fails the same way. Parses the `covr`
+    /// atom directly: scans the head and tail of the file for the ASCII
+    /// "covr" fourCC (moov often sits at the end of non-fast-start files),
+    /// then reads its `data` child payload. Local/temp files only.
+    ///
+    /// The parse lives in [Mp4CoverArt] so it is JVM-unit-testable against a
+    /// real atom layout (the previous inline version checked the atom's SIZE
+    /// field for the "data" fourCC and never matched - see
+    /// `Mp4CoverArtTest`).
+    private fun mp4CovrArt(filePath: String): ByteArray? = Mp4CoverArt.read(filePath)
 
     private fun openAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return

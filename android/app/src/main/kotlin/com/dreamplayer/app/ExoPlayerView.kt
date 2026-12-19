@@ -9,12 +9,17 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.PixelCopy
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.content.ContentValues
 import android.util.AttributeSet
 import android.util.Log
 import android.view.LayoutInflater
@@ -92,6 +97,15 @@ class ExoPlayerView(
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         setShutterBackgroundColor(android.graphics.Color.BLACK)
         setKeepContentOnPlayerReset(true)
+        // Hybrid composition inserts this view into the Android view tree, so
+        // Android-side focus steals the remote from Flutter's focus system: the
+        // player's D-pad navigation stops working entirely on video (audio-only
+        // playback still worked, which is what made this hard to see - user
+        // report 2026-12-10). Block focus on the whole subtree: a surface has
+        // nothing to focus, and the player's controls are Flutter widgets.
+        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        isFocusable = false
+        isFocusableInTouchMode = false
     }
 
     /// True when [playerView] was created with a TextureView sink because the
@@ -105,9 +119,9 @@ class ExoPlayerView(
     /// `KEY_COLOR_TRANSFER_REQUEST` (= SDR_VIDEO) while rendering straight
     /// into a SurfaceView (hardware overlay), but performs the on-chip
     /// HDR→SDR conversion when its output sink is a SurfaceTexture
-    /// (TextureView) - verified on a OnePlus Pad 2 by comparing against
-    /// mpv-infinity: `request_sdr_video=true output_standard=1
-    /// output_transfer=3 source_transfer=6`. `c2.qti.dv.decoder` honours the
+    /// (TextureView) - verified on a OnePlus Pad 2 against a reference player
+    /// that logs `request_sdr_video=true output_standard=1 output_transfer=3
+    /// source_transfer=6`. `c2.qti.dv.decoder` honours the
     /// request either way, which is why Dolby Vision already worked.
     ///
     /// The surface type is fixed at `PlayerView` creation (there is no public
@@ -1433,7 +1447,7 @@ class ExoPlayerView(
         // Fire TV fix: lift the video SurfaceView above any dim layers the
         // framework inserts between dual SurfaceViews in the same window.
         // Combined with a transparent window background (set in MainActivity),
-        // this lets the video show through - matching Nova Player's approach.
+        // this lets the video show through.
         (playerView.videoSurfaceView as? android.view.SurfaceView)
             ?.setZOrderMediaOverlay(true)
 
@@ -1529,7 +1543,7 @@ class ExoPlayerView(
                     // Self-signed WebDAV servers: swap in the trust-all client.
                     val allowSelfSigned = call.argument<Boolean>("allowSelfSigned") ?: false
                     httpDataSourceFactory.setPermissive(allowSelfSigned)
-                    // Reading language (Nova-style auto-select): the derived
+                    // Reading language auto-select: the derived
                     // preferred text language for Media3. Empty / "system" = no
                     // preference (Media3 keeps its default non-selection of
                     // non-forced subtitles).
@@ -2044,6 +2058,8 @@ class ExoPlayerView(
                     emit()
                     result.success(null)
                 }
+                "captureFrame" -> captureFrame(result)
+                "saveFrame" -> saveFrame(call, result)
                 "setAc3VolumeConfig" -> {
                     Ac3Encoder.setVolumeConfig(
                         allDb = call.argument<Number>("allDb")?.toFloat() ?: 0f,
@@ -2194,9 +2210,8 @@ class ExoPlayerView(
     ///
     /// The libmpv engine renders these correctly (see the reporter's own report
     /// on issue #44), so declining here sends those users where it works. No
-    /// other engine-level player handles them either: nextplayer whitelists
-    /// srt/ssa/ass/vtt/ttml, Nova uses its own FFmpeg core, and Just Player
-    /// types `.idx` as SubRip and shows nothing.
+    /// other engine-level player handles them either - they whitelist
+    /// srt/ssa/ass/vtt/ttml, or type `.idx` as SubRip and show nothing.
     ///
     /// Everything else is normalised to UTF-8 first. [SubtitleFormats.toUtf8]
     /// refuses binary and oversized input, which is what OOM-killed the app when
@@ -2241,7 +2256,7 @@ class ExoPlayerView(
         player.setTrackSelectionParameters(builder.build())
     }
 
-    /// Nova-style reading-language auto-select: sets Media3's preferred text
+    /// Reading-language auto-select: sets Media3's preferred text
     /// language so the engine auto-selects a matching subtitle track (embedded
     /// or sideloaded) on prepare. `null`/empty clears the preference (Media3
     /// then keeps its default of not auto-selecting non-forced subtitles).
@@ -2330,28 +2345,27 @@ class ExoPlayerView(
     /// asks for headroom: with the default the panel keeps the SDR UI undimmed
     /// and squeezes PQ highlights, so bright HDR skies clip flat to white.
     /// `Window.setDesiredHdrHeadroom` puts the request on the activity's window
-    /// layer - Nova does exactly this (its dump shows `desired hdr/sdr
-    /// ratio=5.0` on the PlayerActivity window layer with the SDR UI dimmed to
-    /// ~0.68, while the SurfaceView API puts the ratio on the video layer where
-    /// OPLUS ignores it for the EDR ramp; verified on-device with the HDR10+
-    /// "lake" test clip).
+    /// layer, which is the one OPLUS actually ramps: the device dump shows
+    /// `desired hdr/sdr ratio=5.0` on the activity's window layer with the SDR
+    /// UI dimmed to ~0.68, while the SurfaceView API puts the ratio on the video
+    /// layer where OPLUS ignores it for the EDR ramp (verified on-device with
+    /// the HDR10+ "lake" test clip).
     ///
-    /// The window must ALSO be switched to `COLOR_MODE_HDR`. Nova calls
-    /// `window.setColorMode(COLOR_MODE_HDR)` the moment HDR capabilities are
-    /// detected, and OPLUS gates the headroom/EDR ramp on the window layer
-    /// actually being in HDR color mode - Nova's window layer is DISPLAY_P3
-    /// (0x188a0000) with the ratio; ours stayed at the default V0_SRGB until
-    /// this was added, which is why the headroom call alone had no visible
-    /// effect on the "lake" clip.
+    /// The window must ALSO be switched to `COLOR_MODE_HDR` the moment HDR
+    /// capabilities are detected, and OPLUS gates the headroom/EDR ramp on the
+    /// window layer actually being in HDR color mode: the device dump shows the
+    /// ramping app's window layer in DISPLAY_P3 (0x188a0000) with the ratio,
+    /// while ours stayed at the default V0_SRGB until this was added - which is
+    /// why the headroom call alone had no visible effect on the "lake" clip.
     ///
     /// Finally the video surface's dataspace is set CONSUMER-side via
-    /// `SurfaceControl.Transaction.setDataSpace` (Nova's `setSurfaceDataSpace`).
-    /// Without it, OPLUS HWC reports `UNSUPPORTDATASPACE` for the BT2020_PQ
-    /// layer and SF falls back to client composition, which never engages the
-    /// EDR boost - the `current hdr/sdr ratio` stays 1.0 (verified in dumpsys:
-    /// Nova's video layer is device-composited with the ratio ramping at 1.468;
-    /// ours was `forceClientComposition=true clientType=UNSUPPORTDATASPACE` and
-    /// stuck at 1.0 until this call).
+    /// `SurfaceControl.Transaction.setDataSpace`. Without it, OPLUS HWC reports
+    /// `UNSUPPORTDATASPACE` for the BT2020_PQ layer and SF falls back to client
+    /// composition, which never engages the EDR boost - the `current hdr/sdr
+    /// ratio` stays 1.0 (verified in dumpsys: a device-composited layer shows the
+    /// ratio ramping at 1.468, while ours was
+    /// `forceClientComposition=true clientType=UNSUPPORTDATASPACE` and stuck at
+    /// 1.0 until this call).
     /// `Window.getDesiredHdrHeadroom`/`setDesiredHdrHeadroom` are API 31+. The
     /// guards keep the call off pre-S devices even if the outer TIRAMISU gate
     /// is ever relaxed, and the NoSuchMethodError catch covers vendor ROMs that
@@ -2430,8 +2444,8 @@ class ExoPlayerView(
         // with the hybrid-composition platform view (see exo_player.dart) the
         // video's `SurfaceView` is now a real layer on the physical HDR panel,
         // and the decoder's own output carries the correct BT.2020 PQ dataspace
-        // + TP10 buffer - device-composited exactly like Just Player (verified
-        // on-device: `composition type=DEVICE`, `dataspace=BT2020_ITU_PQ`,
+        // + TP10 buffer - device-composited exactly like a native player
+        // (verified on-device: `composition type=DEVICE`, `dataspace=BT2020_ITU_PQ`,
         // `whitePointNits=1249.99`, display in DISPLAY_P3). Forcing COLOR_MODE_HDR
         // / headroom / setDataSpace on top was the old virtual-display workaround
         // and we have never needed it once the surface reaches the panel natively.
@@ -2673,6 +2687,123 @@ class ExoPlayerView(
         // Mirror the state into the MediaSession + notification so background
         // playback controls (lock screen / headset / notification) stay live.
         try { PlaybackManager.sync(activity) } catch (_: Exception) {}
+    }
+
+    /// Screenshot capture (quick win #16): PixelCopy of the video SurfaceView,
+    /// i.e. the frame as it is actually composited on screen. Answers PNG
+    /// bytes, or null when there is nothing to copy (the TextureView sink used
+    /// by the Hardware SDR tone-mapping setting has no SurfaceView) or the
+    /// copy failed - the Dart side turns null into an honest message.
+    /// MediaMetadataRetriever.getFrameAtTime is deliberately NOT used: for
+    /// DV/HDR content it returns black frames (the documented trap).
+    private fun captureFrame(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            result.success(null)
+            return
+        }
+        val sv = playerView.videoSurfaceView as? android.view.SurfaceView
+        if (sv == null || sv.width <= 0 || sv.height <= 0) {
+            result.success(null)
+            return
+        }
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = Bitmap.createBitmap(sv.width, sv.height, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(sv, bitmap!!, { copyResult: Int ->
+                if (copyResult == PixelCopy.SUCCESS) {
+                    val out = java.io.ByteArrayOutputStream()
+                    bitmap?.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    bitmap?.recycle()
+                    bitmap = null
+                    result.success(out.toByteArray())
+                } else {
+                    bitmap?.recycle()
+                    bitmap = null
+                    result.success(null)
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (e: Throwable) {
+            bitmap?.recycle()
+            bitmap = null
+            result.success(null)
+        }
+    }
+
+    /// Saves a captured PNG (written by Dart into the cache dir) to the photo
+    /// library: Pictures/DreamPlayer via MediaStore (quick win #16). False on
+    /// a failure so the player sheet can say so.
+    private fun saveFrame(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrEmpty()) {
+            result.error("bad_args", "Missing path", null)
+            return
+        }
+        val file = java.io.File(path)
+        if (!file.exists()) {
+            result.success(false)
+            return
+        }
+        val resolver = activity.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        }
+        val uri = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DreamPlayer")
+                values.put(MediaStore.Images.Media.IS_PENDING, 1)
+                resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            } else {
+                val dir = java.io.File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES
+                    ),
+                    "DreamPlayer",
+                )
+                if (!dir.exists() && !dir.mkdirs()) {
+                    result.success(false)
+                    return
+                }
+                values.put(
+                    MediaStore.Images.Media.DATA,
+                    java.io.File(dir, file.name).absolutePath,
+                )
+                resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            }
+        } catch (e: Exception) {
+            Log.w("ExoPlayerView", "saveFrame insert failed: ${e.message}")
+            result.success(false)
+            return
+        }
+        if (uri == null) {
+            result.success(false)
+            return
+        }
+        var ok = false
+        val stream = resolver.openOutputStream(uri)
+        if (stream != null) {
+            try {
+                stream.use { out -> file.inputStream().use { it.copyTo(out) } }
+                ok = true
+            } catch (e: Exception) {
+                Log.w("ExoPlayerView", "saveFrame write failed: ${e.message}")
+                ok = false
+            }
+        }
+        if (ok) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (_: Exception) {}
+            }
+        } else {
+            try {
+                resolver.delete(uri, null, null)
+            } catch (_: Exception) {}
+        }
+        result.success(ok)
     }
 
     override fun getView(): View = playerView

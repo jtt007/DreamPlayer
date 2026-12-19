@@ -73,7 +73,7 @@ void main() {
     expect(s, contains("'Passthrough (a decode)'"));
   });
 
-  test('TV focus uses scale+tint, NO blue ring (Nova/Just Player style)', () {
+  test('TV focus uses scale+tint, NO blue ring', () {
     final tile = read('lib/widgets/tv_tile.dart');
     expect(tile.contains('border: Border.all('), isFalse);
     expect(tile.contains('boxShadow'), isFalse);
@@ -98,12 +98,17 @@ void main() {
   });
 
   test('Android parses the MP4 covr atom as a cover-art fallback', () {
+    // The parse moved to Mp4CoverArt.kt (2026-12-10) so it is JVM-testable:
+    // the inline version checked the atom's SIZE field for the "data" fourCC
+    // and never matched, so an m4a whose extractor returns no embedded
+    // picture showed no album art at all. See Mp4CoverArtTest.
     final kt = read('android/app/src/main/kotlin/com/dreamplayer/app/FileBrowser.kt');
-    expect(kt, contains('private fun mp4CovrArt(filePath: String): ByteArray?'));
-    expect(kt, contains('private fun parseCovr(buf: ByteArray): ByteArray?'));
-    expect(kt, contains('"covr".toByteArray(Charsets.US_ASCII)'));
+    expect(kt, contains('private fun mp4CovrArt(filePath: String): ByteArray? = Mp4CoverArt.read(filePath)'));
     expect(kt, contains('return mp4CovrArt(localPath)'));
     // temp-file path (getThumbnailFile) goes through embeddedArt -> fallback
     expect(kt, contains('embeddedArt(filePath, null, null)'));
+    final pure = read('android/app/src/main/kotlin/com/dreamplayer/app/Mp4CoverArt.kt');
+    expect(pure, contains('"covr".toByteArray(Charsets.US_ASCII)'));
+    expect(pure, contains('matches(buf, i + 8, DATA)'));
   });
 }

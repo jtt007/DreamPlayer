@@ -1712,6 +1712,16 @@ class AppLocalizationsRu extends AppLocalizations {
   String get playerPlaybackStats => 'Статистика воспроизведения';
 
   @override
+  String get playerStreamQuality => 'Quality of stream';
+
+  @override
+  String get playerStreamQualityCaption =>
+      'Перекодирование идёт на сервере. Dolby Vision и HDR будут потеряны.';
+
+  @override
+  String get playerStreamQualityFailed => 'Не удалось сменить качество потока.';
+
+  @override
   String get homeSmbNoShares => 'Ресурсы не найдены. Проверьте настройки NAS.';
 
   @override
@@ -1807,4 +1817,103 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get playerSecondarySubtitleTop => 'Вторые субтитры (сверху)';
+
+  @override
+  String get playerScreenshot => 'Снимок экрана';
+
+  @override
+  String get playerScreenshotTitle => 'Снимок экрана';
+
+  @override
+  String get playerScreenshotSave => 'Сохранить в Фото';
+
+  @override
+  String get playerScreenshotShare => 'Поделиться';
+
+  @override
+  String get playerScreenshotNote =>
+      'Захватывает кадр как на экране - Dolby Vision / HDR отображается с тонмаппингом, субтитры и элементы управления не попадают.';
+
+  @override
+  String get playerScreenshotUnavailable =>
+      'Не удается сделать снимок на этом пути воспроизведения. Для снимка нужна поверхность видео, а здесь она недоступна (картинка в картинке, TextureView настройки аппаратного SDR-тонмаппинга или программный путь на iPad).';
+
+  @override
+  String get playerScreenshotFailed =>
+      'Не удалось сохранить или отправить снимок экрана.';
+
+  @override
+  String get fileBrowserRename => 'Переименовать';
+
+  @override
+  String get fileBrowserMoveAction => 'Переместить в папку';
+
+  @override
+  String get fileBrowserNewFolder => 'Новая папка';
+
+  @override
+  String fileBrowserMoveBanner(Object count) {
+    return 'Переместить $count объектов сюда';
+  }
+
+  @override
+  String get fileBrowserMoveOne => 'Переместить 1 объект сюда';
+
+  @override
+  String get fileBrowserMoveHere => 'Переместить сюда';
+
+  @override
+  String get fileBrowserMoveCancel => 'Отмена';
+
+  @override
+  String get fileBrowserRenameTitle => 'Переименовать';
+
+  @override
+  String get fileBrowserRenameHint => 'Новое имя';
+
+  @override
+  String get fileBrowserNewFolderTitle => 'Новая папка';
+
+  @override
+  String get fileBrowserNewFolderHint => 'Имя папки';
+
+  @override
+  String get fileBrowserNameInvalid =>
+      'Имя не может быть пустым, содержать / или состоять только из точек';
+
+  @override
+  String get fileBrowserManageUnsupported =>
+      'Действие доступно только для локальных файлов';
+
+  @override
+  String get homeBrowser => 'Браузер';
+
+  @override
+  String get homeBrowserSubtitle => 'Откройте свою ссылку';
+
+  @override
+  String get browserNewTab => 'Новая вкладка';
+
+  @override
+  String get browserCloseTab => 'Закрыть вкладку';
+
+  @override
+  String get browserGoBack => 'Назад';
+
+  @override
+  String get browserGoForward => 'Вперёд';
+
+  @override
+  String get browserReload => 'Обновить';
+
+  @override
+  String get browserAddressHint => 'Введите веб-адрес';
+
+  @override
+  String get browserAddressInvalid => 'Введите корректный веб-адрес';
+
+  @override
+  String browserBlocked(Object count) {
+    return 'Заблокировано: $count';
+  }
 }
